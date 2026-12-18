@@ -17,9 +17,15 @@ import {
   renderVisualEffectsAndTransitions,
 } from '../engine/visualEffects';
 import { evaluateReframeAtSourceTime } from '../engine/smartReframe';
+import {
+  renderChannelIntroFrame,
+  renderChapterCardFrame,
+} from '../engine/introAndChapterRenderer';
 
 interface PreviewPlayerProps {
-  videoUrl: string;
+  videoUrls: string[];
+  clipMetadatas: VideoMetadata[];
+  clipOffsetsSec: number[];
   metadata: VideoMetadata;
   edl: EditDecisionList;
   rawPcm: Float32Array;
@@ -28,7 +34,9 @@ interface PreviewPlayerProps {
 }
 
 export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
-  videoUrl,
+  videoUrls,
+  clipMetadatas,
+  clipOffsetsSec,
   metadata,
   edl,
   rawPcm,
@@ -36,7 +44,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   sampleRate,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoRefs = useRef<Array<HTMLVideoElement | null>>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioBufferRef = useRef<AudioBuffer | null>(null);
   const rawAudioBufferRef = useRef<AudioBuffer | null>(null);
@@ -47,14 +55,17 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   const playStartAudioTimeRef = useRef<number>(0);
   const playStartOffsetRef = useRef<number>(0);
   const lastSegmentIdxRef = useRef<number>(-1);
+  const activeClipIdxRef = useRef<number>(-1);
   const isPlayingRef = useRef<boolean>(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
-  const [videoReady, setVideoReady] = useState(false);
+  const [readyCount, setReadyCount] = useState(0);
   const [compareRaw, setCompareRaw] = useState(false);
   const compareRawRef = useRef(false);
+
+  const videoReady = readyCount >= Math.max(1, videoUrls.length);
 
   useEffect(() => {
     compareRawRef.current = compareRaw;
@@ -64,10 +75,10 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     metadata.width,
     metadata.height,
     edl.aspectRatio,
-    720 // crisp 720p preview canvas for silky 60fps
+    720
   );
 
-  // Build Web Audio buffers (both enhanced+mixed AND raw uncleaned for A/B comparison)
+  // Build Web Audio buffers (enhanced+mixed AND raw uncleaned for A/B comparison)
   useEffect(() => {
     const AudioCtx =
       window.AudioContext ||
@@ -80,7 +91,12 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     audioCtxRef.current = ctx;
     gainNodeRef.current = gain;
     audioBufferRef.current = createAudioBufferFromPcm(ctx, editedPcm, sampleRate);
-    const splicedRaw = spliceEditedAudio(rawPcm, sampleRate, edl.segments);
+    const splicedRaw = spliceEditedAudio(
+      rawPcm,
+      sampleRate,
+      edl.segments,
+      clipOffsetsSec
+    );
     rawAudioBufferRef.current = createAudioBufferFromPcm(
       ctx,
       splicedRaw,
@@ -98,9 +114,8 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       audioBufferRef.current = null;
       rawAudioBufferRef.current = null;
     };
-  }, [editedPcm, rawPcm, edl.segments, sampleRate]);
+  }, [editedPcm, rawPcm, edl.segments, clipOffsetsSec, sampleRate]);
 
-  // Update mute state
   useEffect(() => {
     if (gainNodeRef.current) {
       gainNodeRef.current.gain.value = isMuted ? 0 : 1;
@@ -110,14 +125,64 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   const renderFrameAt = useCallback(
     (outputTimeSec: number, forceSeek = false) => {
       const canvas = canvasRef.current;
-      const video = videoRef.current;
-      if (!canvas || !video || !videoReady) return;
-
+      if (!canvas) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
       const mapped = mapOutputTimeToSource(edl, outputTimeSec);
       if (!mapped) return;
+
+      const seg = mapped.segment;
+      const isRaw = compareRawRef.current;
+
+      // 1. Channel Intro Full-Screen Animation
+      if (seg.kind === 'intro') {
+        if (activeClipIdxRef.current >= 0) {
+          videoRefs.current[activeClipIdxRef.current]?.pause();
+          activeClipIdxRef.current = -1;
+        }
+        renderChannelIntroFrame(
+          ctx,
+          edl.directorSettings.channelBranding,
+          mapped.segmentProgress,
+          canvas.width,
+          canvas.height
+        );
+        return;
+      }
+
+      // 2. Chapter Part Divider Full-Screen Card
+      if (seg.kind === 'chapter') {
+        if (activeClipIdxRef.current >= 0) {
+          videoRefs.current[activeClipIdxRef.current]?.pause();
+          activeClipIdxRef.current = -1;
+        }
+        renderChapterCardFrame(
+          ctx,
+          seg.cardSubtitle ?? '',
+          seg.cardTitle ?? '',
+          mapped.segmentProgress,
+          canvas.width,
+          canvas.height
+        );
+        return;
+      }
+
+      // 3. Video Segment (supports multi-clip merging via clipIndex)
+      const clipIdx = seg.clipIndex ?? 0;
+      const video = videoRefs.current[clipIdx];
+      const clipMeta = clipMetadatas[clipIdx] ?? metadata;
+      if (!video) return;
+
+      if (activeClipIdxRef.current !== clipIdx) {
+        if (activeClipIdxRef.current >= 0) {
+          videoRefs.current[activeClipIdxRef.current]?.pause();
+        }
+        activeClipIdxRef.current = clipIdx;
+        if (isPlayingRef.current) {
+          video.play().catch(() => {});
+        }
+      }
 
       const segmentChanged = mapped.segmentIndex !== lastSegmentIdxRef.current;
       const drift = Math.abs(video.currentTime - mapped.sourceTime);
@@ -127,8 +192,6 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         lastSegmentIdxRef.current = mapped.segmentIndex;
       }
 
-      // Smooth AI Director zoom cue evaluation (bypassed in Raw compare mode)
-      const isRaw = compareRawRef.current;
       const zoom =
         !isRaw && edl.zoomCues.length > 0
           ? evaluateZoomAtTime(edl.zoomCues, outputTimeSec)
@@ -138,6 +201,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         const settings = edl.directorSettings;
         const useSmartReframe =
           !isRaw &&
+          clipIdx === 0 &&
           edl.aspectRatio !== 'original' &&
           (edl.reframeTrack?.length ?? 0) > 0;
         const focus = useSmartReframe
@@ -150,8 +214,8 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         drawCompositedFrame(
           ctx,
           video,
-          metadata.width,
-          metadata.height,
+          clipMeta.width,
+          clipMeta.height,
           canvas.width,
           canvas.height,
           zoom,
@@ -182,20 +246,22 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
             canvas.height
           );
 
-          renderAnimatedCaptions(
-            ctx,
-            edl.captions,
-            edl.captionStyle,
-            outputTimeSec,
-            canvas.width,
-            canvas.height,
-            settings?.captionScale ?? 1.0,
-            settings?.captionPosition ?? 'lower'
-          );
+          if (settings?.captionsEnabled !== false) {
+            renderAnimatedCaptions(
+              ctx,
+              edl.captions,
+              edl.captionStyle,
+              outputTimeSec,
+              canvas.width,
+              canvas.height,
+              settings?.captionScale ?? 1.0,
+              settings?.captionPosition ?? 'lower'
+            );
+          }
         }
       }
     },
-    [edl, metadata.height, metadata.width, videoReady]
+    [clipMetadatas, edl, metadata]
   );
 
   const stopPlayback = useCallback(() => {
@@ -213,7 +279,8 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       // ignore
     }
     audioSourceRef.current = null;
-    videoRef.current?.pause();
+    videoRefs.current.forEach((v) => v?.pause());
+    activeClipIdxRef.current = -1;
   }, []);
 
   const startPlayback = useCallback(
@@ -224,8 +291,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         ? rawAudioBufferRef.current ?? audioBufferRef.current
         : audioBufferRef.current;
       const gain = gainNodeRef.current;
-      const video = videoRef.current;
-      if (!ctx || !buffer || !gain || !video) return;
+      if (!ctx || !buffer || !gain) return;
 
       stopPlayback();
 
@@ -249,12 +315,15 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       setIsPlaying(true);
 
       const mapped = mapOutputTimeToSource(edl, clampedStart);
-      if (mapped) {
-        video.currentTime = mapped.sourceTime;
+      if (mapped && (!mapped.segment.kind || mapped.segment.kind === 'video')) {
+        const ci = mapped.segment.clipIndex ?? 0;
+        const vid = videoRefs.current[ci];
+        if (vid) {
+          vid.currentTime = mapped.sourceTime;
+          activeClipIdxRef.current = ci;
+          vid.play().catch(() => {});
+        }
       }
-      video.play().catch(() => {
-        // Ignore autoplay promise rejection; canvas seek will still paint
-      });
 
       const tick = () => {
         if (!isPlayingRef.current || !audioCtxRef.current) return;
@@ -278,14 +347,11 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     [edl, renderFrameAt, stopPlayback]
   );
 
-  // Paint initial frame once video metadata/data is ready or compare mode toggles
   useEffect(() => {
-    if (videoReady) {
-      renderFrameAt(currentTime, true);
-    }
+    renderFrameAt(currentTime, true);
   }, [videoReady, edl, compareRaw, renderFrameAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keyboard shortcuts (Space = Play/Pause, M = Mute, Left/Right = ±5s)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -316,29 +382,28 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentTime, edl.outputDurationSec, renderFrameAt, startPlayback, stopPlayback]);
+  }, [
+    currentTime,
+    edl.outputDurationSec,
+    renderFrameAt,
+    startPlayback,
+    stopPlayback,
+  ]);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => stopPlayback();
   }, [stopPlayback]);
 
   const handleTogglePlay = () => {
-    if (isPlaying) {
-      stopPlayback();
-    } else {
-      void startPlayback(currentTime);
-    }
+    if (isPlaying) stopPlayback();
+    else void startPlayback(currentTime);
   };
 
   const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
     const t = parseFloat(e.target.value);
     setCurrentTime(t);
-    if (isPlaying) {
-      void startPlayback(t);
-    } else {
-      renderFrameAt(t, true);
-    }
+    if (isPlaying) void startPlayback(t);
+    else renderFrameAt(t, true);
   };
 
   const handleRestart = () => {
@@ -353,21 +418,26 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
 
   return (
     <div className="flex flex-col items-center w-full">
-      {/* Hidden source video element used for hardware decoding */}
-      <video
-        ref={videoRef}
-        src={videoUrl}
-        muted
-        playsInline
-        preload="auto"
-        onLoadedData={() => setVideoReady(true)}
-        onSeeked={() => {
-          if (!isPlayingRef.current) {
-            renderFrameAt(currentTime, false);
-          }
-        }}
-        className="hidden"
-      />
+      {/* Hidden source video elements for all merged clips */}
+      {videoUrls.map((url, idx) => (
+        <video
+          key={url}
+          ref={(el) => {
+            videoRefs.current[idx] = el;
+          }}
+          src={url}
+          muted
+          playsInline
+          preload="auto"
+          onLoadedData={() => setReadyCount((c) => c + 1)}
+          onSeeked={() => {
+            if (!isPlayingRef.current) {
+              renderFrameAt(currentTime, false);
+            }
+          }}
+          className="hidden"
+        />
+      ))}
 
       {/* Preview Canvas Frame */}
       <div className="relative w-full flex justify-center bg-zinc-900/80 border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl">
@@ -379,17 +449,15 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
           className="max-h-[58vh] w-auto object-contain cursor-pointer select-none"
         />
 
-        {/* Instant Live Preview Badge */}
         <div className="absolute top-3 left-3 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-950/80 backdrop-blur-md border border-zinc-800 text-xs font-medium text-zinc-200">
           <Sparkles className="w-3.5 h-3.5 text-violet-400" />
           <span>
             {compareRaw
-              ? 'Raw Visuals (Before)'
+              ? 'Raw Audio & Visuals (Before)'
               : `Live Edited Preview • v${edl.version}`}
           </span>
         </div>
 
-        {/* Before / After Comparison Toggle (swaps BOTH audio & visuals live!) */}
         <button
           type="button"
           onClick={(e) => {
@@ -413,7 +481,6 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
           {compareRaw ? 'Show Edited' : 'Compare Raw (A/B)'}
         </button>
 
-        {/* Center Play Overlay when paused */}
         {!isPlaying && (
           <button
             type="button"
@@ -430,24 +497,32 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
 
       {/* Playback Controls Bar */}
       <div className="w-full mt-3 px-4 py-3 rounded-xl bg-zinc-900/90 border border-zinc-800 flex flex-col gap-2">
-        {/* Scrubber with segment cut markers */}
         <div className="relative flex items-center">
           <div className="relative w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
             <div
               className="absolute inset-y-0 left-0 bg-gradient-to-r from-violet-500 to-fuchsia-500 rounded-full"
               style={{ width: `${progressPct}%` }}
             />
-            {edl.segments.slice(1).map((seg) => {
+            {edl.segments.map((seg) => {
               const leftPct =
                 edl.outputDurationSec > 0
                   ? (seg.outputStart / edl.outputDurationSec) * 100
                   : 0;
+              const isChapter = seg.kind === 'chapter';
               return (
                 <div
                   key={seg.id}
-                  className="absolute top-0 bottom-0 w-0.5 bg-zinc-950/90"
+                  className={
+                    isChapter
+                      ? 'absolute top-0 bottom-0 w-1 bg-amber-400'
+                      : 'absolute top-0 bottom-0 w-0.5 bg-zinc-950/80'
+                  }
                   style={{ left: `${leftPct}%` }}
-                  title={`Smart cut at ${formatTime(seg.outputStart)}`}
+                  title={
+                    isChapter
+                      ? `${seg.cardSubtitle}: ${seg.cardTitle}`
+                      : `Cut at ${formatTime(seg.outputStart)}`
+                  }
                 />
               );
             })}
@@ -496,7 +571,9 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
 
           <div className="flex items-center gap-3">
             <span className="hidden sm:inline text-xs text-zinc-400">
-              {edl.segments.length} smart cuts • Enhanced Audio (-14 LUFS)
+              {videoUrls.length > 1 ? `${videoUrls.length} merged clips • ` : ''}
+              {edl.segments.filter((s) => s.kind === 'chapter').length} parts •
+              Enhanced Audio
             </span>
             <button
               type="button"

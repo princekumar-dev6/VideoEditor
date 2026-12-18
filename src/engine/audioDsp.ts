@@ -238,11 +238,13 @@ export function applyNoiseSuppression(
     }
   }
 
-  // Pass 2: Spectral Wiener gain + voice clarity presence shelf + Overlap-Add synthesis
+  // Pass 2: Adaptive Traffic + Tonal Car-Horn Suppressor + Voice EQ + Overlap-Add
   const output = new Float32Array(input.length);
   const prevGain = new Float32Array(bins).fill(1.0);
-  const overSubtraction = 2.6; // Strong suppression of fan/hiss
-  const spectralFloor = 0.04; // ~ -28 dB floor to avoid metallic zeroing
+  const adaptiveNoise = new Float32Array(noisePower);
+  const framePower = new Float32Array(bins);
+  const overSubtraction = 3.2; // Aggressive suppression of street traffic & fan hiss
+  const spectralFloor = 0.025; // ~ -32 dB floor for clean silence
   const binHz = sampleRate / fftSize;
 
   let totalMeasuredAttenuation = 0;
@@ -256,30 +258,65 @@ export function applyNoiseSuppression(
     }
     fftInPlace(re, im, false);
 
+    for (let k = 0; k < bins; k++) {
+      framePower[k] = re[k] * re[k] + im[k] * im[k];
+    }
+
+    // Detect if this frame is predominantly low-energy / background traffic
+    const isLowEnergyFrame = frameEnergies[f] <= noiseCutoff * 1.4;
+
     let frameGainSum = 0;
     for (let k = 0; k < bins; k++) {
-      const power = re[k] * re[k] + im[k] * im[k];
-      const nPow = noisePower[k];
+      const power = framePower[k];
+      const hz = k * binHz;
 
-      // Wiener / oversubtracted spectral gain
+      // Adaptive minimum-statistics noise tracking (tracks fluctuating street traffic)
+      if (power < adaptiveNoise[k]) {
+        adaptiveNoise[k] = adaptiveNoise[k] * 0.88 + power * 0.12;
+      } else if (isLowEnergyFrame || hz < 260) {
+        // Slowly adapt upward to track rising traffic rumble without eating voice
+        adaptiveNoise[k] = Math.min(
+          noisePower[k] * 6 + 1e-9,
+          adaptiveNoise[k] * 0.992 + power * 0.008
+        );
+      }
+
+      const nPow = Math.max(noisePower[k], adaptiveNoise[k]);
+
+      // Oversubtracted Wiener spectral gain (stronger in low-mid traffic band < 320Hz)
+      const bandOverSub = hz < 320 ? overSubtraction * 1.45 : overSubtraction;
       let gain = 1.0;
       if (nPow > 1e-12) {
-        const snrExcess = Math.max(0, power - overSubtraction * nPow);
+        const snrExcess = Math.max(0, power - bandOverSub * nPow);
         gain = snrExcess / (power + 1e-12);
         if (gain < spectralFloor) gain = spectralFloor;
       }
 
+      // Narrowband Tonal Car-Horn Suppressor (380 Hz - 3.6 kHz)
+      // Horns create an extreme narrowband spectral spike far above local neighboring bins
+      if (hz >= 380 && hz <= 3600 && k >= 3 && k < bins - 3) {
+        const neighborAvg =
+          (framePower[k - 3] +
+            framePower[k - 2] +
+            framePower[k + 2] +
+            framePower[k + 3]) *
+          0.25;
+        if (power > neighborAvg * 18 && power > nPow * 10) {
+          gain = Math.min(gain, 0.12); // Notch out piercing horn tone
+        }
+      }
+
       // Temporal smoothing across frames prevents "musical noise" warble
-      const smoothGain = prevGain[k] * 0.45 + gain * 0.55;
+      const smoothGain = prevGain[k] * 0.42 + gain * 0.58;
       prevGain[k] = smoothGain;
       frameGainSum += smoothGain;
 
-      // Subtle broadcast voice EQ: trim 220Hz mud, add crispness at 2.8-5kHz
-      const hz = k * binHz;
+      // Broadcast voice EQ: roll off traffic mud (< 260Hz), boost crisp speech (2.5-5kHz)
       let eq = 1.0;
-      if (hz >= 180 && hz <= 340) eq = 0.88;
+      if (hz < 130) eq = 0.4;
+      else if (hz >= 130 && hz <= 320) eq = 0.82;
       else if (hz >= 2400 && hz <= 5200) eq = 1.18;
-      else if (hz > 11000) eq = 0.85;
+      else if (hz > 9000) eq = 0.72;
 
       const finalGain = smoothGain * eq;
       re[k] *= finalGain;
@@ -303,10 +340,10 @@ export function applyNoiseSuppression(
     }
   }
 
-  // Pass 3: Gentle residual downward expander for completely silent pauses
+  // Pass 3: Deep residual downward expander so street traffic goes silent between words
   const { rms, frameSize } = computeFrameRms(output, sampleRate);
   const postNoiseFloor = estimateNoiseFloor(rms);
-  const gateThreshold = Math.min(0.05, Math.max(0.004, postNoiseFloor * 2.5));
+  const gateThreshold = Math.min(0.06, Math.max(0.005, postNoiseFloor * 2.8));
   let smoothedGate = 1.0;
 
   for (let f = 0; f < rms.length; f++) {
@@ -314,9 +351,9 @@ export function applyNoiseSuppression(
     let targetGate = 1.0;
     if (level < gateThreshold) {
       const ratio = level / gateThreshold;
-      targetGate = 0.08 + 0.92 * ratio * ratio;
+      targetGate = 0.03 + 0.97 * ratio * ratio;
     }
-    const coeff = targetGate > smoothedGate ? 0.4 : 0.1;
+    const coeff = targetGate > smoothedGate ? 0.42 : 0.12;
     smoothedGate += coeff * (targetGate - smoothedGate);
 
     const start = f * frameSize;
@@ -646,13 +683,18 @@ export function detectSpeechSegments(
 export function spliceEditedAudio(
   cleanedPcm: Float32Array,
   sampleRate: number,
-  segments: SpeechSegment[]
+  segments: SpeechSegment[],
+  clipOffsetsSec?: number[]
 ): Float32Array {
   const totalOutSamples = segments.reduce((acc, seg) => {
-    const sStart = Math.floor(seg.sourceStart * sampleRate);
+    if (seg.kind === 'intro' || seg.kind === 'chapter') {
+      return acc + Math.max(0, Math.round((seg.outputEnd - seg.outputStart) * sampleRate));
+    }
+    const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
+    const sStart = Math.floor((clipBase + seg.sourceStart) * sampleRate);
     const sEnd = Math.min(
       cleanedPcm.length,
-      Math.floor(seg.sourceEnd * sampleRate)
+      Math.floor((clipBase + seg.sourceEnd) * sampleRate)
     );
     return acc + Math.max(0, sEnd - sStart);
   }, 0);
@@ -662,14 +704,25 @@ export function spliceEditedAudio(
   let writePos = 0;
 
   for (const seg of segments) {
-    const sStart = Math.max(0, Math.floor(seg.sourceStart * sampleRate));
+    if (seg.kind === 'intro' || seg.kind === 'chapter') {
+      // Leave clean silence during intro/chapter cards so background music & SFX shine
+      const len = Math.max(
+        0,
+        Math.round((seg.outputEnd - seg.outputStart) * sampleRate)
+      );
+      writePos += len;
+      continue;
+    }
+
+    const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
+    const sStart = Math.max(0, Math.floor((clipBase + seg.sourceStart) * sampleRate));
     const sEnd = Math.min(
       cleanedPcm.length,
-      Math.floor(seg.sourceEnd * sampleRate)
+      Math.floor((clipBase + seg.sourceEnd) * sampleRate)
     );
     const len = Math.max(0, sEnd - sStart);
 
-    for (let i = 0; i < len; i++) {
+    for (let i = 0; i < len && writePos + i < output.length; i++) {
       let gain = 1.0;
       if (i < fadeSamples) {
         gain = i / fadeSamples;
@@ -690,8 +743,8 @@ export function runAudioAndEdlPipeline(
 ): AudioProcessResult {
   const targetLufs = options.targetLufs ?? -14;
 
-  // 1. High-pass filter (95Hz) to remove AC/desk rumble
-  const hp = applyHighPassFilter(rawMonoPcm, options.sampleRate, 95);
+  // 1. High-pass filter (115Hz) to remove deep traffic & desk rumble
+  const hp = applyHighPassFilter(rawMonoPcm, options.sampleRate, 115);
 
   // 2. Real STFT Spectral Subtraction denoiser + voice presence EQ
   const { output: denoised, noiseFloorDb, noiseReductionDb } =
@@ -736,10 +789,11 @@ export function runAudioAndEdlPipeline(
   const initialSettings: DirectorSettings = {
     vibe: options.vibe,
     aspectRatio: options.aspectRatio,
+    captionsEnabled: true,
     captionStyle: 'bold-pop',
     captionScale: 1.0,
     captionPosition: 'lower',
-    captionWordsPerPhrase: 4,
+    captionWordsPerPhrase: 5,
     zoomIntensity:
       options.vibe === 'minimal' || options.vibe === 'podcast'
         ? 'none'
@@ -764,6 +818,12 @@ export function runAudioAndEdlPipeline(
     progressBarEnabled: true,
     transitionsEnabled:
       options.vibe !== 'podcast' && options.vibe !== 'minimal',
+    autoChaptersEnabled: true,
+    channelBranding: {
+      channelName: '',
+      tagline: '',
+      introStyle: 'mosh-prism',
+    },
     variationSeed: 0,
   };
 

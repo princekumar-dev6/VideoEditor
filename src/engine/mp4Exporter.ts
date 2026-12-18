@@ -17,9 +17,14 @@ import {
   renderVisualEffectsAndTransitions,
 } from './visualEffects';
 import { evaluateReframeAtSourceTime } from './smartReframe';
+import {
+  renderChannelIntroFrame,
+  renderChapterCardFrame,
+} from './introAndChapterRenderer';
 
 export interface ExportMp4Options {
-  videoUrl: string;
+  videoUrls: string[];
+  clipMetadatas: VideoMetadata[];
   metadata: VideoMetadata;
   edl: EditDecisionList;
   editedPcm: Float32Array;
@@ -30,9 +35,15 @@ export interface ExportMp4Options {
   onProgress?: (progress: ExportProgress) => void;
 }
 
-function seekVideoElement(video: HTMLVideoElement, timeSec: number): Promise<void> {
+function seekVideoElement(
+  video: HTMLVideoElement,
+  timeSec: number
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const safeTime = Math.max(0, Math.min(timeSec, Math.max(0, video.duration - 0.01)));
+    const safeTime = Math.max(
+      0,
+      Math.min(timeSec, Math.max(0, video.duration - 0.01))
+    );
     if (Math.abs(video.currentTime - safeTime) < 0.002 && video.readyState >= 2) {
       resolve();
       return;
@@ -93,14 +104,10 @@ async function pickSupportedVideoCodec(
   };
 }
 
-/**
- * Hardware-accelerated in-browser MP4 export using WebCodecs + mp4-muxer.
- * Uses bounded encoder backpressure and closes every VideoFrame immediately
- * so 5-minute 1080p exports stay within low browser memory bounds.
- */
 export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> {
   const {
-    videoUrl,
+    videoUrls,
+    clipMetadatas,
     metadata,
     edl,
     editedPcm,
@@ -134,17 +141,20 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
 
   const totalFrames = Math.max(1, Math.ceil(edl.outputDurationSec * fps));
 
-  // Prepare offscreen video element for frame extraction
-  const video = document.createElement('video');
-  video.src = videoUrl;
-  video.muted = true;
-  video.playsInline = true;
-  video.preload = 'auto';
-
-  await new Promise<void>((resolve, reject) => {
-    video.onloadeddata = () => resolve();
-    video.onerror = () => reject(new Error('Could not load video for export.'));
-  });
+  // Load offscreen video elements for all merged clips
+  const videos: HTMLVideoElement[] = [];
+  for (const url of videoUrls) {
+    const v = document.createElement('video');
+    v.src = url;
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    await new Promise<void>((resolve, reject) => {
+      v.onloadeddata = () => resolve();
+      v.onerror = () => reject(new Error('Could not load video clip for export.'));
+    });
+    videos.push(v);
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -157,16 +167,8 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
     target,
-    video: {
-      codec: 'avc',
-      width,
-      height,
-    },
-    audio: {
-      codec: 'aac',
-      numberOfChannels: 1,
-      sampleRate,
-    },
+    video: { codec: 'avc', width, height },
+    audio: { codec: 'aac', numberOfChannels: 1, sampleRate },
     fastStart: 'in-memory',
   });
 
@@ -198,7 +200,7 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
   const startWallMs = performance.now();
 
   try {
-    // 1. Encode cleaned & spliced audio in 1024-sample AAC frames
+    // 1. Encode mixed audio (cleaned voice + auto-ducked music + synced SFX)
     const chunkFrames = 1024;
     for (let offset = 0; offset < editedPcm.length; offset += chunkFrames) {
       if (signal?.aborted) throw new Error('Export cancelled.');
@@ -226,8 +228,9 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
       }
     }
 
-    // 2. Encode video frames along the EDL timeline
+    // 2. Encode video frames (Channel Intro, Chapter Cards, Merged Video Clips)
     const frameDurationUs = Math.round(1_000_000 / fps);
+    const settings = edl.directorSettings;
 
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       if (signal?.aborted) throw new Error('Export cancelled.');
@@ -237,65 +240,92 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
       const mapped = mapOutputTimeToSource(edl, outputTimeSec);
       if (!mapped) break;
 
-      await seekVideoElement(video, mapped.sourceTime);
+      const seg = mapped.segment;
 
-      const zoom =
-        edl.zoomCues.length > 0
-          ? evaluateZoomAtTime(edl.zoomCues, outputTimeSec)
-          : 1.0;
+      if (seg.kind === 'intro') {
+        renderChannelIntroFrame(
+          ctx,
+          settings.channelBranding,
+          mapped.segmentProgress,
+          width,
+          height
+        );
+      } else if (seg.kind === 'chapter') {
+        renderChapterCardFrame(
+          ctx,
+          seg.cardSubtitle ?? '',
+          seg.cardTitle ?? '',
+          mapped.segmentProgress,
+          width,
+          height
+        );
+      } else {
+        const clipIdx = seg.clipIndex ?? 0;
+        const vid = videos[clipIdx] ?? videos[0];
+        const clipMeta = clipMetadatas[clipIdx] ?? metadata;
+        await seekVideoElement(vid, mapped.sourceTime);
 
-      const settings = edl.directorSettings;
-      const useSmartReframe =
-        edl.aspectRatio !== 'original' && (edl.reframeTrack?.length ?? 0) > 0;
-      const focus = useSmartReframe
-        ? evaluateReframeAtSourceTime(edl.reframeTrack, mapped.sourceTime)
-        : { focusX: 0.5, focusY: 0.5 };
+        const zoom =
+          edl.zoomCues.length > 0
+            ? evaluateZoomAtTime(edl.zoomCues, outputTimeSec)
+            : 1.0;
 
-      ctx.filter = getCanvasColorFilter(settings?.colorGrade ?? 'natural');
-      drawCompositedFrame(
-        ctx,
-        video,
-        metadata.width,
-        metadata.height,
-        width,
-        height,
-        zoom,
-        focus.focusX,
-        focus.focusY
-      );
-      ctx.filter = 'none';
+        const useSmartReframe =
+          clipIdx === 0 &&
+          edl.aspectRatio !== 'original' &&
+          (edl.reframeTrack?.length ?? 0) > 0;
+        const focus = useSmartReframe
+          ? evaluateReframeAtSourceTime(edl.reframeTrack, mapped.sourceTime)
+          : { focusX: 0.5, focusY: 0.5 };
 
-      renderVisualEffectsAndTransitions(
-        ctx,
-        settings?.colorGrade ?? 'natural',
-        edl.transitions ?? [],
-        settings?.transitionsEnabled ?? true,
-        outputTimeSec,
-        width,
-        height
-      );
+        ctx.filter = getCanvasColorFilter(settings?.colorGrade ?? 'natural');
+        drawCompositedFrame(
+          ctx,
+          vid,
+          clipMeta.width,
+          clipMeta.height,
+          width,
+          height,
+          zoom,
+          focus.focusX,
+          focus.focusY
+        );
+        ctx.filter = 'none';
 
-      renderMotionGraphics(
-        ctx,
-        edl.motionGraphics ?? [],
-        settings?.motionGraphicsEnabled ?? true,
-        settings?.progressBarEnabled ?? true,
-        outputTimeSec,
-        edl.outputDurationSec,
-        width,
-        height
-      );
+        renderVisualEffectsAndTransitions(
+          ctx,
+          settings?.colorGrade ?? 'natural',
+          edl.transitions ?? [],
+          settings?.transitionsEnabled ?? true,
+          outputTimeSec,
+          width,
+          height
+        );
 
-      renderAnimatedCaptions(
-        ctx,
-        edl.captions,
-        edl.captionStyle,
-        outputTimeSec,
-        width,
-        height,
-        settings?.captionScale ?? 1.0,
-        settings?.captionPosition ?? 'lower'
-      );
+        renderMotionGraphics(
+          ctx,
+          edl.motionGraphics ?? [],
+          settings?.motionGraphicsEnabled ?? true,
+          settings?.progressBarEnabled ?? true,
+          outputTimeSec,
+          edl.outputDurationSec,
+          width,
+          height
+        );
+
+        if (settings?.captionsEnabled !== false) {
+          renderAnimatedCaptions(
+            ctx,
+            edl.captions,
+            edl.captionStyle,
+            outputTimeSec,
+            width,
+            height,
+            settings?.captionScale ?? 1.0,
+            settings?.captionPosition ?? 'lower'
+          );
+        }
+      }
 
       const timestampUs = Math.round(outputTimeSec * 1_000_000);
       const videoFrame = new VideoFrame(canvas, {
@@ -307,7 +337,6 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
       videoEncoder.encode(videoFrame, { keyFrame });
       videoFrame.close();
 
-      // Bounded backpressure keeps GPU/RAM flat on 5-min 1080p exports
       while (videoEncoder.encodeQueueSize > 8) {
         await new Promise((r) => setTimeout(r, 4));
       }
@@ -355,7 +384,9 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
     } catch {
       // ignore
     }
-    video.removeAttribute('src');
-    video.load();
+    videos.forEach((v) => {
+      v.removeAttribute('src');
+      v.load();
+    });
   }
 }

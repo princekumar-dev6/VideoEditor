@@ -16,14 +16,18 @@ import {
   Music,
   Palette,
   Layers,
+  SplitSquareHorizontal,
+  Tv,
 } from 'lucide-react';
 import type {
   AspectRatioOption,
   CaptionStyle,
+  ChannelBranding,
   ColorGradePreset,
   DirectorSettings,
   EditVibe,
   ExportProgress,
+  IntroAnimationStyle,
   MusicMood,
   PipelineProgress,
   SpeechLanguageMode,
@@ -33,12 +37,13 @@ import {
   instantEditTranscriptWord,
   instantUpdateCaptionStyle,
   instantUpdateDirectorSettings,
-  processRawVideo,
+  processRawVideos,
   regenerateProjectWithFeedback,
   type ProcessedProject,
 } from './engine/pipelineRunner';
 import { AUDIO_LIBRARY_TRACKS } from './engine/audioLibrary';
 import { COLOR_GRADE_PRESETS } from './engine/visualEffects';
+import { INTRO_ANIMATION_STYLES } from './engine/introAndChapterRenderer';
 import { exportEditedMp4 } from './engine/mp4Exporter';
 import { formatTime } from './engine/edlUtils';
 import { DropzoneView } from './components/DropzoneView';
@@ -60,6 +65,13 @@ export function App() {
   const [vibe, setVibe] = useState<EditVibe>('auto');
   const [aspectRatio, setAspectRatio] = useState<AspectRatioOption>('original');
   const [languageMode, setLanguageMode] = useState<SpeechLanguageMode>('hi-to-en');
+  const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(true);
+  const [autoChaptersEnabled, setAutoChaptersEnabled] = useState<boolean>(true);
+  const [channelBranding, setChannelBranding] = useState<ChannelBranding>({
+    channelName: '',
+    tagline: '',
+    introStyle: 'mosh-prism',
+  });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [processingFileName, setProcessingFileName] = useState<string>('');
   const [progress, setProgress] = useState<PipelineProgress>({
@@ -81,11 +93,15 @@ export function App() {
 
   const activeProject = versions[activeVersionIdx] ?? null;
 
-  const handleSelectFile = async (file: File) => {
+  const handleStartEditing = async (files: File[]) => {
     setErrorMessage(null);
     setExportDoneNotice(false);
     setShowTranscript(false);
-    setProcessingFileName(file.name);
+    setProcessingFileName(
+      files.length > 1
+        ? `${files.length} clips (${files[0].name} + more)`
+        : files[0]?.name ?? 'video'
+    );
     setProgress({
       stage: 'validating',
       percent: 5,
@@ -93,11 +109,16 @@ export function App() {
     });
 
     try {
-      const processed = await processRawVideo(
-        file,
-        vibe,
-        aspectRatio,
-        languageMode,
+      const processed = await processRawVideos(
+        files,
+        {
+          vibe,
+          aspectRatio,
+          languageMode,
+          captionsEnabled,
+          autoChaptersEnabled,
+          channelBranding,
+        },
         (next) => setProgress(next)
       );
       setVersions([processed]);
@@ -172,7 +193,8 @@ export function App() {
 
     try {
       const blob = await exportEditedMp4({
-        videoUrl: activeProject.videoUrl,
+        videoUrls: activeProject.videoUrls,
+        clipMetadatas: activeProject.clipMetadatas,
         metadata: activeProject.metadata,
         edl: activeProject.edl,
         editedPcm: activeProject.editedPcm,
@@ -212,9 +234,7 @@ export function App() {
 
   const handleReset = () => {
     exportAbortRef.current?.abort();
-    if (versions[0]?.videoUrl) {
-      URL.revokeObjectURL(versions[0].videoUrl);
-    }
+    versions[0]?.videoUrls?.forEach((u) => URL.revokeObjectURL(u));
     setVersions([]);
     setActiveVersionIdx(0);
     setErrorMessage(null);
@@ -264,12 +284,18 @@ export function App() {
             vibe={vibe}
             aspectRatio={aspectRatio}
             languageMode={languageMode}
+            captionsEnabled={captionsEnabled}
+            autoChaptersEnabled={autoChaptersEnabled}
+            channelBranding={channelBranding}
             capabilities={capabilities}
             errorMessage={errorMessage}
             onChangeVibe={setVibe}
             onChangeAspectRatio={setAspectRatio}
             onChangeLanguageMode={setLanguageMode}
-            onSelectFile={handleSelectFile}
+            onChangeCaptionsEnabled={setCaptionsEnabled}
+            onChangeAutoChaptersEnabled={setAutoChaptersEnabled}
+            onChangeChannelBranding={setChannelBranding}
+            onStartEditing={handleStartEditing}
           />
         )}
 
@@ -285,7 +311,9 @@ export function App() {
             {/* Live Preview Player */}
             <PreviewPlayer
               key={`${activeProject.metadata.id}-v${activeProject.edl.version}`}
-              videoUrl={activeProject.videoUrl}
+              videoUrls={activeProject.videoUrls}
+              clipMetadatas={activeProject.clipMetadatas}
+              clipOffsetsSec={activeProject.clipOffsetsSec}
               metadata={activeProject.metadata}
               edl={activeProject.edl}
               rawPcm={activeProject.rawPcm}
@@ -467,7 +495,80 @@ export function App() {
                     <Layers className="w-3.5 h-3.5" />
                     Motion Graphics
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDirectorPatch({
+                        autoChaptersEnabled:
+                          !activeProject.edl.directorSettings.autoChaptersEnabled,
+                      })
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                      activeProject.edl.directorSettings.autoChaptersEnabled
+                        ? 'bg-amber-500/15 border-amber-500/60 text-amber-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                    }`}
+                  >
+                    <SplitSquareHorizontal className="w-3.5 h-3.5" />
+                    Auto Parts
+                  </button>
                 </div>
+              </div>
+
+              {/* Live Channel Intro Branding Row */}
+              <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-zinc-800/80">
+                <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+                  <Tv className="w-3.5 h-3.5 text-fuchsia-400" />
+                  Channel Intro:
+                </span>
+                <input
+                  type="text"
+                  value={activeProject.edl.directorSettings.channelBranding.channelName}
+                  onChange={(e) =>
+                    handleDirectorPatch({
+                      channelBranding: {
+                        ...activeProject.edl.directorSettings.channelBranding,
+                        channelName: e.target.value,
+                      },
+                    })
+                  }
+                  placeholder="Channel Name..."
+                  className="px-2.5 py-1 rounded-lg text-xs bg-zinc-950 border border-zinc-800 focus:border-violet-500 text-zinc-100 placeholder:text-zinc-500 outline-none w-36"
+                />
+                <input
+                  type="text"
+                  value={activeProject.edl.directorSettings.channelBranding.tagline}
+                  onChange={(e) =>
+                    handleDirectorPatch({
+                      channelBranding: {
+                        ...activeProject.edl.directorSettings.channelBranding,
+                        tagline: e.target.value,
+                      },
+                    })
+                  }
+                  placeholder="Tagline (optional)..."
+                  className="px-2.5 py-1 rounded-lg text-xs bg-zinc-950 border border-zinc-800 focus:border-violet-500 text-zinc-100 placeholder:text-zinc-500 outline-none w-44"
+                />
+                <select
+                  aria-label="Channel intro animation style"
+                  value={activeProject.edl.directorSettings.channelBranding.introStyle}
+                  onChange={(e) =>
+                    handleDirectorPatch({
+                      channelBranding: {
+                        ...activeProject.edl.directorSettings.channelBranding,
+                        introStyle: e.target.value as IntroAnimationStyle,
+                      },
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-950 border border-zinc-800 text-zinc-200 outline-none focus:border-violet-500"
+                >
+                  {INTRO_ANIMATION_STYLES.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Intro: {s.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* Collapsible Quick Transcript Typo Fixer */}

@@ -105,6 +105,7 @@ export function createDefaultDirectorSettings(
   return {
     vibe,
     aspectRatio,
+    captionsEnabled: true,
     captionStyle: getDefaultCaptionStyle(vibe),
     captionScale: 1.0,
     captionPosition: 'lower',
@@ -138,6 +139,12 @@ export function createDefaultDirectorSettings(
     motionGraphicsEnabled: vibe !== 'minimal' && vibe !== 'podcast',
     progressBarEnabled: vibe !== 'podcast',
     transitionsEnabled: vibe !== 'minimal' && vibe !== 'podcast',
+    autoChaptersEnabled: true,
+    channelBranding: {
+      channelName: '',
+      tagline: '',
+      introStyle: 'mosh-prism',
+    },
     variationSeed: 0,
   };
 }
@@ -152,16 +159,21 @@ export function isEmphasisWord(rawText: string): boolean {
 
 export function mapSourceTimeToOutput(
   segments: SpeechSegment[],
-  sourceTime: number
+  combinedSourceTime: number,
+  clipOffsetsSec?: number[]
 ): number | null {
   for (const seg of segments) {
+    if (seg.kind === 'intro' || seg.kind === 'chapter') continue;
+    const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
+    const absStart = clipBase + seg.sourceStart;
+    const absEnd = clipBase + seg.sourceEnd;
     if (
-      sourceTime >= seg.sourceStart - 0.08 &&
-      sourceTime <= seg.sourceEnd + 0.08
+      combinedSourceTime >= absStart - 0.08 &&
+      combinedSourceTime <= absEnd + 0.08
     ) {
       const clampedOffset = Math.max(
         0,
-        Math.min(seg.sourceEnd - seg.sourceStart, sourceTime - seg.sourceStart)
+        Math.min(absEnd - absStart, combinedSourceTime - absStart)
       );
       return Math.round((seg.outputStart + clampedOffset) * 1000) / 1000;
     }
@@ -173,7 +185,8 @@ export function buildOutputCaptionPhrases(
   words: TranscriptWord[],
   segments: SpeechSegment[],
   maxWordsPerPhrase = 4,
-  maxCharsPerPhrase = 24
+  maxCharsPerPhrase = 24,
+  clipOffsetsSec?: number[]
 ): CaptionPhrase[] {
   if (words.length === 0 || segments.length === 0) return [];
 
@@ -181,13 +194,14 @@ export function buildOutputCaptionPhrases(
 
   for (const w of words) {
     const mid = (w.start + w.end) / 2;
-    const outMid = mapSourceTimeToOutput(segments, mid);
+    const outMid = mapSourceTimeToOutput(segments, mid, clipOffsetsSec);
     if (outMid === null) continue;
 
     const outStart =
-      mapSourceTimeToOutput(segments, w.start) ?? Math.max(0, outMid - 0.12);
+      mapSourceTimeToOutput(segments, w.start, clipOffsetsSec) ??
+      Math.max(0, outMid - 0.12);
     const outEnd =
-      mapSourceTimeToOutput(segments, w.end) ??
+      mapSourceTimeToOutput(segments, w.end, clipOffsetsSec) ??
       Math.max(outStart + 0.1, outMid + 0.12);
 
     const safeEnd = Math.max(outStart + 0.08, outEnd);
@@ -511,21 +525,194 @@ export function generateTransitionCues(
 /**
  * Syncs studio SFX cues to Motion Graphic entrances & major cut transitions.
  */
+const FALLBACK_CHAPTER_TITLES = [
+  'Introduction & Overview',
+  'Core Walkthrough',
+  'Key Details & Tips',
+  'Deep Dive',
+  'Final Summary',
+];
+
+function extractChapterTitleFromTranscript(
+  transcript: TranscriptData | null,
+  combinedStartSec: number,
+  partIndex: number
+): string {
+  if (transcript && transcript.words.length > 0) {
+    const nearby = transcript.words.filter(
+      (w) => w.start >= combinedStartSec - 0.3 && w.start <= combinedStartSec + 8
+    );
+    if (nearby.length >= 2) {
+      const phrase = nearby
+        .slice(0, 5)
+        .map((w) => w.text.replace(/[.,;!?]+$/, ''))
+        .join(' ')
+        .trim();
+      if (phrase.length >= 4) {
+        return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+      }
+    }
+  }
+  return (
+    FALLBACK_CHAPTER_TITLES[partIndex % FALLBACK_CHAPTER_TITLES.length] ??
+    `Part ${partIndex + 1}`
+  );
+}
+
+/**
+ * Builds the unified timeline by injecting:
+ * 1) Optional 2.6s full-screen Channel Intro before video starts
+ * 2) Optional 1.8s full-screen Chapter Part Divider cards (at clip boundaries or every ~55s)
+ */
+export function buildStructuredTimeline(
+  rawVideoSegments: SpeechSegment[],
+  transcript: TranscriptData | null,
+  settings: DirectorSettings,
+  clipOffsetsSec?: number[]
+): SpeechSegment[] {
+  const videoSegs = rawVideoSegments.filter(
+    (s) => !s.kind || s.kind === 'video'
+  );
+  if (videoSegs.length === 0) return [];
+
+  const totalVideoDur = videoSegs.reduce(
+    (acc, s) => acc + Math.max(0.05, s.sourceEnd - s.sourceStart),
+    0
+  );
+
+  // Determine which video segment indices should open a new Chapter Part Card
+  const chapterStartIndices = new Set<number>();
+  if (settings.autoChaptersEnabled && totalVideoDur >= 20) {
+    const uniqueClips = new Set(videoSegs.map((s) => s.clipIndex ?? 0));
+    if (uniqueClips.size > 1) {
+      // Multi-clip merge: put a Part card at the start of every merged clip
+      let lastClip = -1;
+      videoSegs.forEach((seg, idx) => {
+        const ci = seg.clipIndex ?? 0;
+        if (ci !== lastClip) {
+          chapterStartIndices.add(idx);
+          lastClip = ci;
+        }
+      });
+    } else if (totalVideoDur >= 40) {
+      // Single long video: divide cleanly into 3-4 balanced parts
+      const targetParts = totalVideoDur >= 160 ? 4 : totalVideoDur >= 90 ? 3 : 2;
+      const partStep = totalVideoDur / targetParts;
+      chapterStartIndices.add(0);
+      let accum = 0;
+      let nextBoundary = partStep;
+      for (let i = 0; i < videoSegs.length; i++) {
+        if (i > 0 && accum >= nextBoundary && chapterStartIndices.size < targetParts) {
+          chapterStartIndices.add(i);
+          nextBoundary += partStep;
+        }
+        accum += Math.max(0.05, videoSegs[i].sourceEnd - videoSegs[i].sourceStart);
+      }
+    }
+  }
+
+  const timeline: SpeechSegment[] = [];
+  let cursor = 0;
+
+  // 1. Optional 2.6s Channel Intro block
+  if (settings.channelBranding?.channelName?.trim()) {
+    const introDur = 2.6;
+    timeline.push({
+      id: 'seg-intro',
+      kind: 'intro',
+      clipIndex: 0,
+      sourceStart: 0,
+      sourceEnd: 0,
+      outputStart: 0,
+      outputEnd: introDur,
+      energy: 0,
+      cardTitle: settings.channelBranding.channelName.trim(),
+      cardSubtitle: settings.channelBranding.tagline.trim(),
+    });
+    cursor = introDur;
+  }
+
+  // 2. Interleave Chapter Part Cards + Video Segments
+  let partCounter = 0;
+  for (let i = 0; i < videoSegs.length; i++) {
+    const seg = videoSegs[i];
+    if (chapterStartIndices.has(i)) {
+      const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
+      const chapterDur = 1.8;
+      const partNum = (partCounter + 1).toString().padStart(2, '0');
+      const title = extractChapterTitleFromTranscript(
+        transcript,
+        clipBase + seg.sourceStart,
+        partCounter
+      );
+      timeline.push({
+        id: `seg-chapter-${partCounter}`,
+        kind: 'chapter',
+        clipIndex: seg.clipIndex ?? 0,
+        sourceStart: seg.sourceStart,
+        sourceEnd: seg.sourceStart,
+        outputStart: Math.round(cursor * 1000) / 1000,
+        outputEnd: Math.round((cursor + chapterDur) * 1000) / 1000,
+        energy: 0,
+        cardSubtitle: `PART ${partNum}`,
+        cardTitle: title,
+      });
+      cursor += chapterDur;
+      partCounter++;
+    }
+
+    const dur = Math.max(0.05, seg.sourceEnd - seg.sourceStart);
+    timeline.push({
+      ...seg,
+      kind: 'video',
+      clipIndex: seg.clipIndex ?? 0,
+      outputStart: Math.round(cursor * 1000) / 1000,
+      outputEnd: Math.round((cursor + dur) * 1000) / 1000,
+    });
+    cursor += dur;
+  }
+
+  return timeline;
+}
+
 export function generateSfxCues(
   motionGraphics: MotionGraphicCue[],
   transitions: TransitionCue[],
-  settings: DirectorSettings
+  settings: DirectorSettings,
+  segments?: SpeechSegment[]
 ): SfxCue[] {
   if (!settings.sfxEnabled) return [];
 
   const sfx: SfxCue[] = [];
+
+  // Intro riser & Chapter whoosh SFX
+  if (segments) {
+    for (const seg of segments) {
+      if (seg.kind === 'intro') {
+        sfx.push({
+          id: `sfx-intro-${sfx.length}`,
+          type: 'riser',
+          outputTime: 0.1,
+          gain: 0.3,
+        });
+      } else if (seg.kind === 'chapter') {
+        sfx.push({
+          id: `sfx-ch-${sfx.length}`,
+          type: 'whoosh',
+          outputTime: Math.max(0, seg.outputStart),
+          gain: 0.28,
+        });
+      }
+    }
+  }
+
   for (const mg of motionGraphics) {
     if (mg.type === 'hook-title') {
       sfx.push({
         id: `sfx-${sfx.length}`,
         type: 'riser',
         outputTime: Math.max(0, mg.outputStart - 0.08),
-        gain: 0.26,
+        gain: 0.24,
       });
     } else if (mg.type === 'stat-callout') {
       sfx.push({
@@ -574,7 +761,8 @@ export function evaluateZoomAtTime(
 export function applyDirectorToEdl(
   baseEdl: EditDecisionList,
   transcript: TranscriptData | null,
-  settingsOrStyle?: Partial<DirectorSettings> | CaptionStyle
+  settingsOrStyle?: Partial<DirectorSettings> | CaptionStyle,
+  clipOffsetsSec?: number[]
 ): EditDecisionList {
   const defaultSettings = createDefaultDirectorSettings(
     baseEdl.vibe,
@@ -587,6 +775,7 @@ export function applyDirectorToEdl(
           ...defaultSettings,
           ...(baseEdl.directorSettings ?? {}),
           captionStyle: settingsOrStyle,
+          captionsEnabled: settingsOrStyle !== 'none',
         }
       : {
           ...defaultSettings,
@@ -594,60 +783,92 @@ export function applyDirectorToEdl(
           ...(settingsOrStyle ?? {}),
         };
 
+  // Build structured timeline with optional Channel Intro & Auto Chapter Part Cards
+  const structuredSegments = buildStructuredTimeline(
+    baseEdl.segments,
+    transcript,
+    mergedSettings,
+    clipOffsetsSec
+  );
+
+  const outputDurationSec =
+    structuredSegments.length > 0
+      ? structuredSegments[structuredSegments.length - 1].outputEnd
+      : baseEdl.outputDurationSec;
+
+  const effectiveCaptionStyle: CaptionStyle = mergedSettings.captionsEnabled
+    ? mergedSettings.captionStyle === 'none'
+      ? getDefaultCaptionStyle(mergedSettings.vibe)
+      : mergedSettings.captionStyle
+    : 'none';
+
   const maxChars =
     mergedSettings.captionWordsPerPhrase <= 2
       ? 16
       : mergedSettings.captionWordsPerPhrase >= 5
         ? 32
         : 26;
-  const captions = transcript
-    ? buildOutputCaptionPhrases(
-        transcript.words,
-        baseEdl.segments,
-        mergedSettings.captionWordsPerPhrase,
-        maxChars
-      )
-    : [];
+  const captions =
+    transcript && mergedSettings.captionsEnabled
+      ? buildOutputCaptionPhrases(
+          transcript.words,
+          structuredSegments,
+          mergedSettings.captionWordsPerPhrase,
+          maxChars,
+          clipOffsetsSec
+        )
+      : [];
 
   const zoomCues = generateDirectorZoomCues(
-    baseEdl.segments,
+    structuredSegments,
     captions,
     mergedSettings
   );
   const motionGraphics = generateMotionGraphicCues(
     captions,
     mergedSettings,
-    baseEdl.outputDurationSec
+    outputDurationSec
   );
-  const transitions = generateTransitionCues(baseEdl.segments, mergedSettings);
-  const sfxCues = generateSfxCues(motionGraphics, transitions, mergedSettings);
+  const transitions = generateTransitionCues(structuredSegments, mergedSettings);
+  const sfxCues = generateSfxCues(
+    motionGraphics,
+    transitions,
+    mergedSettings,
+    structuredSegments
+  );
 
+  const chapterCount = structuredSegments.filter(
+    (s) => s.kind === 'chapter'
+  ).length;
+  const hasIntro = structuredSegments.some((s) => s.kind === 'intro');
   const wordCount = transcript?.words.length ?? 0;
+
   const parts: string[] = [];
+  if (hasIntro) parts.push(`${mergedSettings.channelBranding.channelName} intro`);
+  if (chapterCount > 0) parts.push(`${chapterCount} animated parts`);
   if (baseEdl.audioStats.silencesRemovedCount > 0) {
     parts.push(
       `cut ${baseEdl.audioStats.silencesRemovedCount} pauses (-${baseEdl.audioStats.timeSavedSec}s)`
     );
   }
-  if (captions.length > 0 && mergedSettings.captionStyle !== 'none') {
+  if (captions.length > 0 && effectiveCaptionStyle !== 'none') {
     parts.push(`${wordCount} animated words`);
   }
-  if (motionGraphics.length > 0) {
-    parts.push(`${motionGraphics.length} motion graphics`);
-  }
   if (mergedSettings.musicMood !== 'none') {
-    parts.push(`${mergedSettings.musicMood} music (auto-ducked)`);
-  }
-  if (mergedSettings.colorGrade !== 'natural') {
-    parts.push(`${mergedSettings.colorGrade} color`);
+    parts.push(`${mergedSettings.musicMood} music`);
   }
 
   return {
     ...baseEdl,
     vibe: mergedSettings.vibe,
     aspectRatio: mergedSettings.aspectRatio,
-    captionStyle: mergedSettings.captionStyle,
-    directorSettings: mergedSettings,
+    captionStyle: effectiveCaptionStyle,
+    directorSettings: {
+      ...mergedSettings,
+      captionStyle: effectiveCaptionStyle,
+    },
+    outputDurationSec,
+    segments: structuredSegments,
     captions,
     zoomCues,
     motionGraphics,

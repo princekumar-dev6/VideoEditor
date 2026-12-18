@@ -1,12 +1,14 @@
 import type {
   AspectRatioOption,
   CaptionStyle,
+  ChannelBranding,
   DirectorSettings,
   EditDecisionList,
   EditVibe,
   PipelineProgress,
   ReframeKeyframe,
   SpeechLanguageMode,
+  SpeechSegment,
   TranscriptData,
   VideoMetadata,
 } from '../types/edl';
@@ -18,7 +20,11 @@ import { interpretUserFeedback } from './feedbackEngine';
 import { opfsCache } from './opfsCache';
 import { resampleTo16kHz } from './resample';
 import { analyzeVideoReframeTrack } from './smartReframe';
-import { inspectVideoMetadata } from './videoValidator';
+import {
+  inspectVideoMetadata,
+  MAX_VIDEO_DURATION_SEC,
+  VideoValidationError,
+} from './videoValidator';
 import type {
   AudioWorkerError,
   AudioWorkerProgress,
@@ -32,18 +38,39 @@ import type {
   WhisperWorkerSuccess,
 } from './whisperWorker';
 
+export interface ProcessVideoOptions {
+  vibe: EditVibe;
+  aspectRatio: AspectRatioOption;
+  languageMode: SpeechLanguageMode;
+  captionsEnabled: boolean;
+  autoChaptersEnabled: boolean;
+  channelBranding: ChannelBranding;
+}
+
 export interface ProcessedProject {
+  files: File[];
+  /** Primary file reference (first clip) */
   file: File;
+  /** Object URLs for all merged video clips (indexed by clipIndex) */
+  videoUrls: string[];
+  /** Primary video URL */
   videoUrl: string;
+  /** Metadata per clip */
+  clipMetadatas: VideoMetadata[];
+  /** Combined project metadata */
   metadata: VideoMetadata;
+  /** Start offset (seconds) of each clip in the concatenated raw PCM buffer */
+  clipOffsetsSec: number[];
   sampleRate: number;
-  /** Original uncleaned source PCM (for Before/After noise cancellation comparison) */
+  /** Original uncleaned concatenated source PCM */
   rawPcm: Float32Array;
-  /** Full cleaned & denoised source PCM (uncut) */
+  /** Full cleaned & denoised concatenated source PCM */
   cleanedPcm: Float32Array;
-  /** Spliced voice-only edited PCM (used as clean base for fast music/SFX re-mixing) */
+  /** Base silence-cut video segments (before intro/chapter injection) */
+  baseVideoSegments: SpeechSegment[];
+  /** Spliced voice-only edited PCM (with clean silence during intro & chapter cards) */
   voiceEditedPcm: Float32Array;
-  /** Final mixed PCM (voice + auto-ducked music + SFX) used by PreviewPlayer & MP4 Exporter */
+  /** Final mixed PCM (voice + auto-ducked music + SFX) */
   editedPcm: Float32Array;
   transcript: TranscriptData | null;
   transcriptionWarning?: string;
@@ -174,40 +201,151 @@ function runWhisperWorker(
   });
 }
 
-export async function processRawVideo(
-  file: File,
+/**
+ * Splits silence-cut segments cleanly across multi-clip boundaries so every segment
+ * knows its exact `clipIndex` and clip-local `sourceStart` / `sourceEnd`.
+ */
+function buildPerClipVideoSegments(
+  cleanedPcm: Float32Array,
+  sampleRate: number,
+  clipMetadatas: VideoMetadata[],
+  clipOffsetsSec: number[],
   vibe: EditVibe,
-  aspectRatio: AspectRatioOption,
-  languageMode: SpeechLanguageMode,
+  cutPacing?: DirectorSettings['cutPacing']
+): { segments: SpeechSegment[]; silencesRemovedCount: number } {
+  const allSegments: SpeechSegment[] = [];
+  let totalSilences = 0;
+  let outputCursor = 0;
+
+  for (let c = 0; c < clipMetadatas.length; c++) {
+    const clipMeta = clipMetadatas[c];
+    const startSample = Math.floor(clipOffsetsSec[c] * sampleRate);
+    const endSample = Math.min(
+      cleanedPcm.length,
+      Math.floor((clipOffsetsSec[c] + clipMeta.durationSec) * sampleRate)
+    );
+    const clipPcm = cleanedPcm.subarray(startSample, endSample);
+
+    const { segments, silencesRemovedCount } = detectSpeechSegments(
+      clipPcm,
+      sampleRate,
+      clipMeta.durationSec,
+      vibe,
+      cutPacing
+    );
+    totalSilences += silencesRemovedCount;
+
+    for (const seg of segments) {
+      const dur = Math.max(0.05, seg.sourceEnd - seg.sourceStart);
+      allSegments.push({
+        ...seg,
+        id: `clip${c}-${seg.id}`,
+        kind: 'video',
+        clipIndex: c,
+        outputStart: Math.round(outputCursor * 1000) / 1000,
+        outputEnd: Math.round((outputCursor + dur) * 1000) / 1000,
+      });
+      outputCursor += dur;
+    }
+  }
+
+  return { segments: allSegments, silencesRemovedCount: totalSilences };
+}
+
+export async function processRawVideos(
+  files: File[],
+  options: ProcessVideoOptions,
   onProgress: (progress: PipelineProgress) => void
 ): Promise<ProcessedProject> {
+  if (files.length === 0) {
+    throw new VideoValidationError('Please select at least one video file.');
+  }
+
   const startMs = performance.now();
 
   onProgress({
     stage: 'validating',
     percent: 6,
-    message: 'Inspecting video & checking 5-minute limit...',
+    message:
+      files.length > 1
+        ? `Inspecting ${files.length} videos to merge (5-min max total)...`
+        : 'Inspecting video & checking 5-minute limit...',
   });
 
-  const metadata = await inspectVideoMetadata(file);
-  const videoUrl = URL.createObjectURL(file);
+  const clipMetadatas: VideoMetadata[] = [];
+  let totalDurationSec = 0;
+  let totalFileSize = 0;
+
+  for (const f of files) {
+    const meta = await inspectVideoMetadata(f);
+    clipMetadatas.push(meta);
+    totalDurationSec += meta.durationSec;
+    totalFileSize += meta.fileSize;
+  }
+
+  if (totalDurationSec > MAX_VIDEO_DURATION_SEC + 2) {
+    const mins = Math.floor(totalDurationSec / 60);
+    const secs = Math.round(totalDurationSec % 60);
+    throw new VideoValidationError(
+      `Combined duration of ${files.length} clips is ${mins}m ${secs}s. AutoCut supports up to 5 minutes total.`
+    );
+  }
+
+  const primary = clipMetadatas[0];
+  const combinedId = clipMetadatas.map((m) => m.id).join('__');
+  const metadata: VideoMetadata = {
+    id: combinedId,
+    fileName:
+      files.length > 1
+        ? `${primary.fileName.replace(/\.[^.]+$/, '')}-merged-${files.length}clips.mp4`
+        : primary.fileName,
+    fileSize: totalFileSize,
+    mimeType: primary.mimeType,
+    durationSec: totalDurationSec,
+    width: primary.width,
+    height: primary.height,
+    estimatedFps: primary.estimatedFps,
+  };
+
+  const videoUrls = files.map((f) => URL.createObjectURL(f));
 
   try {
     onProgress({
       stage: 'extracting_audio',
       percent: 18,
-      message: 'Extracting audio track locally (0s upload)...',
+      message:
+        files.length > 1
+          ? `Extracting & merging audio from ${files.length} clips locally...`
+          : 'Extracting audio track locally (0s upload)...',
     });
 
-    const extracted = await extractMonoAudioFromVideo(file);
+    const extractedClips = [];
+    let targetSampleRate = 48000;
+    let totalSamples = 0;
+
+    for (let i = 0; i < files.length; i++) {
+      const ext = await extractMonoAudioFromVideo(files[i]);
+      if (i === 0) targetSampleRate = ext.sampleRate;
+      extractedClips.push(ext);
+      totalSamples += ext.monoPcm.length;
+    }
+
+    const rawMonoPcm = new Float32Array(totalSamples);
+    const clipOffsetsSec: number[] = [];
+    let sampleCursor = 0;
+    for (let i = 0; i < extractedClips.length; i++) {
+      clipOffsetsSec.push(sampleCursor / targetSampleRate);
+      rawMonoPcm.set(extractedClips[i].monoPcm, sampleCursor);
+      sampleCursor += extractedClips[i].monoPcm.length;
+    }
 
     const workerResult = await runAudioWorker(
-      extracted.monoPcm,
+      rawMonoPcm,
       {
-        sampleRate: extracted.sampleRate,
-        vibe,
-        aspectRatio,
-        sourceDurationSec: metadata.durationSec,
+        sampleRate: targetSampleRate,
+        vibe: options.vibe,
+        aspectRatio: options.aspectRatio,
+        sourceDurationSec: totalDurationSec,
       },
       onProgress
     );
@@ -217,55 +355,73 @@ export async function processRawVideo(
       workerResult.cleanedPcm
     );
 
-    const transcriptCacheKey = `${metadata.id}-transcript-${languageMode}.json`;
-    let transcript = await opfsCache.readJson<TranscriptData>(transcriptCacheKey);
-    // Never reuse an empty cached transcript from an earlier failed run
-    if (transcript && transcript.words.length === 0) {
-      transcript = null;
-    }
+    // Build per-clip silence-cut segments
+    const { segments: baseVideoSegments, silencesRemovedCount } =
+      buildPerClipVideoSegments(
+        workerResult.cleanedPcm,
+        targetSampleRate,
+        clipMetadatas,
+        clipOffsetsSec,
+        options.vibe
+      );
+
+    // Transcription (skipped completely if user turned Captions OFF!)
+    let transcript: TranscriptData | null = null;
     let transcriptionWarning: string | undefined;
 
-    if (!transcript) {
-      try {
-        onProgress({
-          stage: 'loading_whisper',
-          percent: 55,
-          message: 'Preparing local Whisper speech model...',
-        });
-        const audio16k = resampleTo16kHz(
-          workerResult.cleanedPcm,
-          extracted.sampleRate
-        );
-        transcript = await runWhisperWorker(audio16k, languageMode, onProgress);
-        if (transcript.words.length > 0) {
-          await opfsCache.writeJson(transcriptCacheKey, transcript);
-        }
-      } catch (err) {
-        transcriptionWarning =
-          err instanceof Error
-            ? `Captions could not be generated: ${err.message}`
-            : 'Captions could not be generated because local Whisper failed to load.';
+    if (options.captionsEnabled) {
+      const transcriptCacheKey = `${metadata.id}-transcript-${options.languageMode}.json`;
+      transcript = await opfsCache.readJson<TranscriptData>(transcriptCacheKey);
+      if (transcript && transcript.words.length === 0) {
         transcript = null;
       }
-    } else {
-      onProgress({
-        stage: 'transcribing',
-        percent: 82,
-        message: 'Loaded cached word-level transcript from OPFS!',
-      });
+
+      if (!transcript) {
+        try {
+          onProgress({
+            stage: 'loading_whisper',
+            percent: 55,
+            message: 'Preparing local Whisper speech model...',
+          });
+          const audio16k = resampleTo16kHz(
+            workerResult.cleanedPcm,
+            targetSampleRate
+          );
+          transcript = await runWhisperWorker(
+            audio16k,
+            options.languageMode,
+            onProgress
+          );
+          if (transcript.words.length > 0) {
+            await opfsCache.writeJson(transcriptCacheKey, transcript);
+          }
+        } catch (err) {
+          transcriptionWarning =
+            err instanceof Error
+              ? `Captions could not be generated: ${err.message}`
+              : 'Captions could not be generated because local Whisper failed to load.';
+          transcript = null;
+        }
+      } else {
+        onProgress({
+          stage: 'transcribing',
+          percent: 82,
+          message: 'Loaded cached transcript from OPFS!',
+        });
+      }
     }
 
-    // Load or compute smart face/subject reframe track (cached in OPFS)
+    // Load or compute smart reframe track for primary clip
     let reframeTrack = await opfsCache.readJson<ReframeKeyframe[]>(
-      `${metadata.id}-reframe.json`
+      `${primary.id}-reframe.json`
     );
     if (!reframeTrack) {
       try {
         reframeTrack = await analyzeVideoReframeTrack(
-          videoUrl,
-          metadata.durationSec
+          videoUrls[0],
+          primary.durationSec
         );
-        await opfsCache.writeJson(`${metadata.id}-reframe.json`, reframeTrack);
+        await opfsCache.writeJson(`${primary.id}-reframe.json`, reframeTrack);
       } catch {
         reframeTrack = [];
       }
@@ -274,17 +430,53 @@ export async function processRawVideo(
     onProgress({
       stage: 'directing',
       percent: 90,
-      message: 'AI Director placing captions, motion graphics, FX & auto-ducked music...',
+      message:
+        'AI Director building channel intro, chapters, captions & auto-ducked audio...',
     });
 
-    const directedEdl: EditDecisionList = {
-      ...applyDirectorToEdl(workerResult.edl, transcript),
+    const videoDurationOnly = baseVideoSegments.reduce(
+      (acc, s) => acc + (s.sourceEnd - s.sourceStart),
+      0
+    );
+    const timeSavedSec = Math.max(
+      0,
+      Math.round((totalDurationSec - videoDurationOnly) * 10) / 10
+    );
+
+    const baseEdl: EditDecisionList = {
+      ...workerResult.edl,
+      segments: baseVideoSegments,
+      audioStats: {
+        ...workerResult.edl.audioStats,
+        silencesRemovedCount,
+        timeSavedSec,
+      },
       reframeTrack,
     };
-    const voiceEditedPcm = workerResult.editedPcm;
+
+    const directedEdl = applyDirectorToEdl(
+      baseEdl,
+      transcript,
+      {
+        vibe: options.vibe,
+        aspectRatio: options.aspectRatio,
+        captionsEnabled: options.captionsEnabled,
+        autoChaptersEnabled: options.autoChaptersEnabled,
+        channelBranding: options.channelBranding,
+      },
+      clipOffsetsSec
+    );
+
+    const voiceEditedPcm = spliceEditedAudio(
+      workerResult.cleanedPcm,
+      targetSampleRate,
+      directedEdl.segments,
+      clipOffsetsSec
+    );
+
     const mixedPcm = buildFinalMixedAudio(
       voiceEditedPcm,
-      extracted.sampleRate,
+      targetSampleRate,
       directedEdl
     );
 
@@ -300,12 +492,17 @@ export async function processRawVideo(
     });
 
     return {
-      file,
-      videoUrl,
+      files,
+      file: files[0],
+      videoUrls,
+      videoUrl: videoUrls[0],
+      clipMetadatas,
       metadata,
-      sampleRate: extracted.sampleRate,
-      rawPcm: extracted.monoPcm,
+      clipOffsetsSec,
+      sampleRate: targetSampleRate,
+      rawPcm: rawMonoPcm,
       cleanedPcm: workerResult.cleanedPcm,
+      baseVideoSegments,
       voiceEditedPcm,
       editedPcm: mixedPcm,
       transcript,
@@ -314,15 +511,11 @@ export async function processRawVideo(
       processingTimeMs: elapsedMs,
     };
   } catch (err) {
-    URL.revokeObjectURL(videoUrl);
+    videoUrls.forEach((u) => URL.revokeObjectURL(u));
     throw err;
   }
 }
 
-/**
- * Diff-aware regeneration driven by natural-language user feedback (or 1-click alternate take).
- * Reuses OPFS-cached audio & transcript and re-mixes music/SFX in < 50ms.
- */
 export function regenerateProjectWithFeedback(
   project: ProcessedProject,
   feedbackText: string,
@@ -334,35 +527,29 @@ export function regenerateProjectWithFeedback(
 
   const pacingChanged = nextSettings.cutPacing !== currentSettings.cutPacing;
 
-  let segments = project.edl.segments;
+  let baseVideoSegments = project.baseVideoSegments;
   let silencesRemovedCount = project.edl.audioStats.silencesRemovedCount;
-  let voiceEditedPcm = project.voiceEditedPcm;
 
   if (pacingChanged) {
-    const cutResult = detectSpeechSegments(
+    const cutResult = buildPerClipVideoSegments(
       project.cleanedPcm,
       project.sampleRate,
-      project.metadata.durationSec,
+      project.clipMetadatas,
+      project.clipOffsetsSec,
       nextSettings.vibe,
       nextSettings.cutPacing
     );
-    segments = cutResult.segments;
+    baseVideoSegments = cutResult.segments;
     silencesRemovedCount = cutResult.silencesRemovedCount;
-    voiceEditedPcm = spliceEditedAudio(
-      project.cleanedPcm,
-      project.sampleRate,
-      segments
-    );
   }
 
-  const outputDurationSec =
-    segments.length > 0
-      ? segments[segments.length - 1].outputEnd
-      : project.metadata.durationSec;
-
+  const videoDurationOnly = baseVideoSegments.reduce(
+    (acc, s) => acc + (s.sourceEnd - s.sourceStart),
+    0
+  );
   const timeSavedSec = Math.max(
     0,
-    Math.round((project.metadata.durationSec - outputDurationSec) * 10) / 10
+    Math.round((project.metadata.durationSec - videoDurationOnly) * 10) / 10
   );
 
   const baseNextEdl: EditDecisionList = {
@@ -373,8 +560,7 @@ export function regenerateProjectWithFeedback(
     aspectRatio: nextSettings.aspectRatio,
     captionStyle: nextSettings.captionStyle,
     directorSettings: nextSettings,
-    outputDurationSec,
-    segments,
+    segments: baseVideoSegments,
     audioStats: {
       ...project.edl.audioStats,
       silencesRemovedCount,
@@ -387,7 +573,15 @@ export function regenerateProjectWithFeedback(
   const directedEdl = applyDirectorToEdl(
     baseNextEdl,
     project.transcript,
-    nextSettings
+    nextSettings,
+    project.clipOffsetsSec
+  );
+
+  const voiceEditedPcm = spliceEditedAudio(
+    project.cleanedPcm,
+    project.sampleRate,
+    directedEdl.segments,
+    project.clipOffsetsSec
   );
 
   const mixedPcm = buildFinalMixedAudio(
@@ -403,6 +597,7 @@ export function regenerateProjectWithFeedback(
 
   return {
     ...project,
+    baseVideoSegments,
     voiceEditedPcm,
     editedPcm: mixedPcm,
     edl: directedEdl,
@@ -410,8 +605,8 @@ export function regenerateProjectWithFeedback(
 }
 
 /**
- * Instant 1-click update to any visual or audio library DirectorSetting
- * (caption style, music mood, color grade, motion graphics toggle).
+ * Instant 1-click update to any DirectorSetting (captions ON/OFF, channel intro,
+ * auto-chapters, music mood, color grade, motion graphics).
  */
 export function instantUpdateDirectorSettings(
   project: ProcessedProject,
@@ -422,13 +617,31 @@ export function instantUpdateDirectorSettings(
     ...patch,
   };
 
+  const timelineChanged =
+    patch.autoChaptersEnabled !== undefined ||
+    patch.channelBranding !== undefined;
+
   const updatedEdl = applyDirectorToEdl(
-    project.edl,
+    {
+      ...project.edl,
+      segments: project.baseVideoSegments,
+    },
     project.transcript,
-    nextSettings
+    nextSettings,
+    project.clipOffsetsSec
   );
 
+  const voiceEditedPcm = timelineChanged
+    ? spliceEditedAudio(
+        project.cleanedPcm,
+        project.sampleRate,
+        updatedEdl.segments,
+        project.clipOffsetsSec
+      )
+    : project.voiceEditedPcm;
+
   const audioChanged =
+    timelineChanged ||
     patch.musicMood !== undefined ||
     patch.musicVolume !== undefined ||
     patch.sfxEnabled !== undefined ||
@@ -436,15 +649,12 @@ export function instantUpdateDirectorSettings(
     patch.transitionsEnabled !== undefined;
 
   const mixedPcm = audioChanged
-    ? buildFinalMixedAudio(
-        project.voiceEditedPcm,
-        project.sampleRate,
-        updatedEdl
-      )
+    ? buildFinalMixedAudio(voiceEditedPcm, project.sampleRate, updatedEdl)
     : project.editedPcm;
 
   return {
     ...project,
+    voiceEditedPcm,
     editedPcm: mixedPcm,
     edl: updatedEdl,
   };
@@ -454,7 +664,10 @@ export function instantUpdateCaptionStyle(
   project: ProcessedProject,
   captionStyle: CaptionStyle
 ): ProcessedProject {
-  return instantUpdateDirectorSettings(project, { captionStyle });
+  return instantUpdateDirectorSettings(project, {
+    captionStyle,
+    captionsEnabled: captionStyle !== 'none',
+  });
 }
 
 export function instantEditTranscriptWord(
@@ -477,9 +690,13 @@ export function instantEditTranscriptWord(
   };
 
   const updatedEdl = applyDirectorToEdl(
-    project.edl,
+    {
+      ...project.edl,
+      segments: project.baseVideoSegments,
+    },
     updatedTranscript,
-    project.edl.directorSettings
+    project.edl.directorSettings,
+    project.clipOffsetsSec
   );
 
   return {

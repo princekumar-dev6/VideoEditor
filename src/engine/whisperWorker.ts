@@ -154,22 +154,74 @@ async function getOrLoadTranscriber(
     : new Error('Failed to load local Whisper model.');
 }
 
+/**
+ * Collapses Whisper repetition-loop hallucinations (e.g. "thank you thank you thank you...")
+ * and caps degenerate ultra-fast word bursts (> 5.5 words/sec).
+ */
+function sanitizeTokensFromLoop(rawTokens: string[], durationSec: number): string[] {
+  if (rawTokens.length === 0) return [];
+
+  // 1. Strip consecutive 1-to-4 word n-gram repetitions (>= 2 repeats in a row)
+  const cleaned: string[] = [];
+  let i = 0;
+  while (i < rawTokens.length) {
+    let skipped = false;
+    for (let n = 1; n <= 4; n++) {
+      if (i + n * 2 <= rawTokens.length) {
+        const gram = rawTokens
+          .slice(i, i + n)
+          .map((t) => t.toLowerCase().replace(/[^a-z0-9]/g, ''))
+          .join(' ');
+        const nextGram = rawTokens
+          .slice(i + n, i + n * 2)
+          .map((t) => t.toLowerCase().replace(/[^a-z0-9]/g, ''))
+          .join(' ');
+        if (gram.length > 0 && gram === nextGram) {
+          // Keep first occurrence, skip all consecutive repeats
+          cleaned.push(...rawTokens.slice(i, i + n));
+          i += n;
+          while (
+            i + n <= rawTokens.length &&
+            rawTokens
+              .slice(i, i + n)
+              .map((t) => t.toLowerCase().replace(/[^a-z0-9]/g, ''))
+              .join(' ') === gram
+          ) {
+            i += n;
+          }
+          skipped = true;
+          break;
+        }
+      }
+    }
+    if (!skipped) {
+      cleaned.push(rawTokens[i]);
+      i++;
+    }
+  }
+
+  // 2. Cap impossible speaking bursts (> 5.5 words/sec indicates a Whisper hallucination)
+  const maxAllowed = Math.max(3, Math.ceil(durationSec * 5.2));
+  return cleaned.length > maxAllowed ? cleaned.slice(0, maxAllowed) : cleaned;
+}
+
 function expandSegmentToWords(
   text: string,
   segStart: number,
   segEnd: number,
   wordOffsetIdx: number
 ): TranscriptWord[] {
-  const tokens = text
+  const rawTokens = text
     .replace(/\[.*?\]/g, '')
     .replace(/\(.*?\)/g, '')
     .trim()
     .split(/\s+/)
     .filter((t) => t.length > 0);
 
+  const duration = Math.max(0.2, segEnd - segStart);
+  const tokens = sanitizeTokensFromLoop(rawTokens, duration);
   if (tokens.length === 0) return [];
 
-  const duration = Math.max(0.15, segEnd - segStart);
   const weights = tokens.map((tok) => Math.max(2, tok.length));
   const totalWeight = weights.reduce((a, b) => a + b, 0);
 
@@ -179,7 +231,7 @@ function expandSegmentToWords(
   for (let i = 0; i < tokens.length; i++) {
     const sliceDur = (weights[i] / totalWeight) * duration;
     const start = cursor;
-    const end = Math.max(start + 0.06, cursor + sliceDur);
+    const end = Math.max(start + 0.08, cursor + sliceDur);
     cursor = end;
 
     words.push({
@@ -213,6 +265,8 @@ async function transcribeInWindows(
 
   const asrOptions: Record<string, unknown> = {
     return_timestamps: true,
+    no_repeat_ngram_size: 3,
+    repetition_penalty: 1.25,
   };
 
   if (languageMode === 'hi-to-en') {
@@ -256,10 +310,16 @@ async function transcribeInWindows(
 
     const chunks = output.chunks;
     if (chunks && chunks.length > 0) {
+      let lastChunkNorm = '';
       for (let i = 0; i < chunks.length; i++) {
         const ch = chunks[i];
         const chText = (ch.text ?? '').trim();
         if (!chText) continue;
+
+        // Skip duplicate consecutive Whisper chunks (classic mid-video loop hallucination)
+        const norm = chText.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (norm.length > 0 && norm === lastChunkNorm) continue;
+        lastChunkNorm = norm;
 
         const localStart = Math.max(0, ch.timestamp?.[0] ?? 0);
         const rawEnd = ch.timestamp?.[1];

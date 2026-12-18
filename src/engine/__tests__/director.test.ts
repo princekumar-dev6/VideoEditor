@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildOutputCaptionPhrases,
+  buildStructuredTimeline,
+  createDefaultDirectorSettings,
   evaluateZoomAtTime,
   generateDirectorZoomCues,
   isEmphasisWord,
@@ -112,5 +114,29 @@ describe('Resampler & AI Director v1', () => {
     );
     expect(midZoom).toBeCloseTo(1.26, 2);
     expect(evaluateZoomAtTime(energeticCues, 4.5)).toBe(1.0);
+  });
+
+  it('injects channel intro and multi-clip chapter part cards cleanly into the timeline', () => {
+    const settings = {
+      ...createDefaultDirectorSettings('auto', '16:9'),
+      autoChaptersEnabled: true,
+      channelBranding: {
+        channelName: 'MOSH',
+        tagline: 'CODING MADE SIMPLE',
+        introStyle: 'mosh-prism' as const,
+      },
+    };
+    const mergedSegments: SpeechSegment[] = [
+      { id: 'c0', kind: 'video', clipIndex: 0, sourceStart: 0, sourceEnd: 15, outputStart: 0, outputEnd: 15, energy: 0.2 },
+      { id: 'c1', kind: 'video', clipIndex: 1, sourceStart: 0, sourceEnd: 15, outputStart: 15, outputEnd: 30, energy: 0.2 },
+    ];
+
+    const timeline = buildStructuredTimeline(mergedSegments, null, settings, [0, 15]);
+    expect(timeline[0].kind).toBe('intro');
+    expect(timeline[0].outputEnd).toBeCloseTo(2.6, 1);
+    const chapters = timeline.filter((s) => s.kind === 'chapter');
+    expect(chapters.length).toBe(2);
+    expect(chapters[0].cardSubtitle).toBe('PART 01');
+    expect(chapters[1].cardSubtitle).toBe('PART 02');
   });
 });

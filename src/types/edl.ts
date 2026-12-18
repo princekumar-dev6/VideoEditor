@@ -11,6 +11,13 @@ export type CaptionStyle =
   | 'neon-glow'
   | 'none';
 
+export type IntroAnimationStyle =
+  | 'mosh-prism'
+  | 'minimal-bold'
+  | 'neon-pulse'
+  | 'cinematic-reveal'
+  | 'kinetic-slide';
+
 export type ZoomIntensity = 'none' | 'subtle' | 'normal' | 'dynamic';
 export type ZoomFrequency = 'none' | 'low' | 'normal' | 'high';
 export type CutPacing = 'tight' | 'balanced' | 'relaxed' | 'uncut';
@@ -35,9 +42,16 @@ export type SfxType = 'whoosh' | 'pop' | 'ding' | 'riser';
 
 export type MotionGraphicType = 'hook-title' | 'stat-callout' | 'lower-third';
 
+export interface ChannelBranding {
+  channelName: string;
+  tagline: string;
+  introStyle: IntroAnimationStyle;
+}
+
 export interface DirectorSettings {
   vibe: EditVibe;
   aspectRatio: AspectRatioOption;
+  captionsEnabled: boolean;
   captionStyle: CaptionStyle;
   captionScale: number; // 0.75..1.35
   captionPosition: CaptionPosition;
@@ -46,12 +60,14 @@ export interface DirectorSettings {
   zoomFrequency: ZoomFrequency;
   cutPacing: CutPacing;
   musicMood: MusicMood;
-  musicVolume: number; // 0.05..0.45 (ducked automatically during speech)
+  musicVolume: number; // 0.05..0.45
   sfxEnabled: boolean;
   colorGrade: ColorGradePreset;
   motionGraphicsEnabled: boolean;
   progressBarEnabled: boolean;
   transitionsEnabled: boolean;
+  autoChaptersEnabled: boolean;
+  channelBranding: ChannelBranding;
   variationSeed: number;
 }
 
@@ -66,11 +82,17 @@ export interface VideoMetadata {
   estimatedFps: number;
 }
 
+export type TimelineSegmentKind = 'video' | 'intro' | 'chapter';
+
 export interface SpeechSegment {
   id: string;
-  /** Start time in the original raw video (seconds) */
+  /** Segment type: video footage, full-screen channel intro, or full-screen chapter card */
+  kind?: TimelineSegmentKind;
+  /** Which source video clip this segment belongs to (0-based for multi-clip merge) */
+  clipIndex?: number;
+  /** Start time in the source video clip (seconds) */
   sourceStart: number;
-  /** End time in the original raw video (seconds) */
+  /** End time in the source video clip (seconds) */
   sourceEnd: number;
   /** Start time in the edited output timeline (seconds) */
   outputStart: number;
@@ -80,14 +102,18 @@ export interface SpeechSegment {
   energy: number;
   /** Optional subtle zoom factor (1.0 = no zoom) */
   zoom?: number;
+  /** Title text for 'chapter' or 'intro' blocks */
+  cardTitle?: string;
+  /** Subtitle / part label (e.g. "PART 01") */
+  cardSubtitle?: string;
 }
 
 export interface TranscriptWord {
   id: string;
   text: string;
-  /** Start timestamp in the source video (seconds) */
+  /** Start timestamp in the combined raw timeline (seconds) */
   start: number;
-  /** End timestamp in the source video (seconds) */
+  /** End timestamp in the combined raw timeline (seconds) */
   end: number;
   isEmphasis?: boolean;
 }
