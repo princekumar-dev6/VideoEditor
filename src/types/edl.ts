@@ -1,0 +1,234 @@
+export type EditVibe = 'auto' | 'energetic' | 'minimal' | 'cinematic' | 'podcast';
+
+export type SpeechLanguageMode = 'auto-to-en' | 'hi-to-en' | 'en';
+
+export type AspectRatioOption = 'original' | '9:16' | '1:1' | '16:9';
+
+export type CaptionStyle =
+  | 'bold-pop'
+  | 'karaoke-pill'
+  | 'clean-minimal'
+  | 'neon-glow'
+  | 'none';
+
+export type ZoomIntensity = 'none' | 'subtle' | 'normal' | 'dynamic';
+export type ZoomFrequency = 'none' | 'low' | 'normal' | 'high';
+export type CutPacing = 'tight' | 'balanced' | 'relaxed' | 'uncut';
+export type CaptionPosition = 'lower' | 'center' | 'upper';
+
+export type MusicMood =
+  | 'none'
+  | 'lofi'
+  | 'upbeat'
+  | 'cinematic'
+  | 'tech'
+  | 'corporate';
+
+export type ColorGradePreset =
+  | 'natural'
+  | 'crisp'
+  | 'warm'
+  | 'cinematic'
+  | 'vibrant';
+
+export type SfxType = 'whoosh' | 'pop' | 'ding' | 'riser';
+
+export type MotionGraphicType = 'hook-title' | 'stat-callout' | 'lower-third';
+
+export interface DirectorSettings {
+  vibe: EditVibe;
+  aspectRatio: AspectRatioOption;
+  captionStyle: CaptionStyle;
+  captionScale: number; // 0.75..1.35
+  captionPosition: CaptionPosition;
+  captionWordsPerPhrase: number; // 2..5
+  zoomIntensity: ZoomIntensity;
+  zoomFrequency: ZoomFrequency;
+  cutPacing: CutPacing;
+  musicMood: MusicMood;
+  musicVolume: number; // 0.05..0.45 (ducked automatically during speech)
+  sfxEnabled: boolean;
+  colorGrade: ColorGradePreset;
+  motionGraphicsEnabled: boolean;
+  progressBarEnabled: boolean;
+  transitionsEnabled: boolean;
+  variationSeed: number;
+}
+
+export interface VideoMetadata {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  estimatedFps: number;
+}
+
+export interface SpeechSegment {
+  id: string;
+  /** Start time in the original raw video (seconds) */
+  sourceStart: number;
+  /** End time in the original raw video (seconds) */
+  sourceEnd: number;
+  /** Start time in the edited output timeline (seconds) */
+  outputStart: number;
+  /** End time in the edited output timeline (seconds) */
+  outputEnd: number;
+  /** Average RMS energy of this speech segment (0..1) */
+  energy: number;
+  /** Optional subtle zoom factor (1.0 = no zoom) */
+  zoom?: number;
+}
+
+export interface TranscriptWord {
+  id: string;
+  text: string;
+  /** Start timestamp in the source video (seconds) */
+  start: number;
+  /** End timestamp in the source video (seconds) */
+  end: number;
+  isEmphasis?: boolean;
+}
+
+export interface TranscriptData {
+  words: TranscriptWord[];
+  fullText: string;
+  modelId: string;
+  device: 'webgpu' | 'wasm';
+}
+
+export interface CaptionWord {
+  id: string;
+  text: string;
+  /** Start timestamp in the edited output timeline (seconds) */
+  outputStart: number;
+  /** End timestamp in the edited output timeline (seconds) */
+  outputEnd: number;
+  isEmphasis?: boolean;
+}
+
+export interface CaptionPhrase {
+  id: string;
+  words: CaptionWord[];
+  outputStart: number;
+  outputEnd: number;
+}
+
+export interface ZoomCue {
+  id: string;
+  outputStart: number;
+  outputEnd: number;
+  targetZoom: number;
+  reason: string;
+}
+
+export interface MotionGraphicCue {
+  id: string;
+  type: MotionGraphicType;
+  outputStart: number;
+  outputEnd: number;
+  title: string;
+  subtitle?: string;
+  accentColor: string;
+}
+
+export interface SfxCue {
+  id: string;
+  type: SfxType;
+  outputTime: number;
+  gain: number;
+}
+
+export interface TransitionCue {
+  id: string;
+  outputTime: number;
+  durationSec: number;
+  style: 'light-leak' | 'flash-fade';
+}
+
+export interface ReframeKeyframe {
+  /** Timestamp in raw source video (seconds) */
+  sourceTime: number;
+  /** Horizontal focal center (0 = left edge, 0.5 = center, 1 = right edge) */
+  focusX: number;
+  /** Vertical focal center (0 = top, 0.5 = center, 1 = bottom) */
+  focusY: number;
+  /** Detection confidence (0..1) */
+  confidence: number;
+}
+
+export interface AudioEnhancementStats {
+  noiseFloorDb: number;
+  noiseReductionDb: number;
+  originalLufs: number;
+  targetLufs: number;
+  gainAppliedDb: number;
+  silencesRemovedCount: number;
+  timeSavedSec: number;
+  peakAmplitude: number;
+}
+
+export interface EditDecisionList {
+  version: number;
+  createdAt: number;
+  vibe: EditVibe;
+  aspectRatio: AspectRatioOption;
+  captionStyle: CaptionStyle;
+  directorSettings: DirectorSettings;
+  sourceDurationSec: number;
+  outputDurationSec: number;
+  segments: SpeechSegment[];
+  captions: CaptionPhrase[];
+  zoomCues: ZoomCue[];
+  motionGraphics: MotionGraphicCue[];
+  sfxCues: SfxCue[];
+  transitions: TransitionCue[];
+  reframeTrack: ReframeKeyframe[];
+  transcriptWordCount: number;
+  audioStats: AudioEnhancementStats;
+  /** Short human-readable summary of what this edit version did */
+  summary: string;
+  /** 1-line AI changelog describing what changed compared to the previous version */
+  changelog?: string;
+  /** User feedback prompt that produced this version */
+  feedbackNote?: string;
+}
+
+export type PipelineStage =
+  | 'idle'
+  | 'validating'
+  | 'caching'
+  | 'extracting_audio'
+  | 'cleaning_audio'
+  | 'detecting_silences'
+  | 'loading_whisper'
+  | 'transcribing'
+  | 'directing'
+  | 'building_edl'
+  | 'ready'
+  | 'exporting'
+  | 'error';
+
+export interface PipelineProgress {
+  stage: PipelineStage;
+  percent: number;
+  message: string;
+  elapsedMs?: number;
+}
+
+export interface BrowserCapabilities {
+  hasWebCodecs: boolean;
+  hasWebGPU: boolean;
+  hasOPFS: boolean;
+  hasOffscreenCanvas: boolean;
+}
+
+export interface ExportProgress {
+  phase: 'preparing' | 'encoding' | 'muxing' | 'done';
+  percent: number;
+  currentFrame: number;
+  totalFrames: number;
+  fpsSpeed: number;
+}
