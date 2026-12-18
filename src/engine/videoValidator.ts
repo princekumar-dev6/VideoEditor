@@ -1,7 +1,7 @@
 import type { BrowserCapabilities, VideoMetadata } from '../types/edl';
 
-export const MAX_VIDEO_DURATION_SEC = 300; // 5 minutes
-export const MAX_VIDEO_FILE_BYTES = 1024 * 1024 * 1024; // 1 GB safety cap
+export const MAX_VIDEO_DURATION_SEC = 1800; // 30 minutes (processed in smooth 60s chunks)
+export const MAX_VIDEO_FILE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB safety cap
 export const ACCEPTED_VIDEO_TYPES = [
   'video/mp4',
   'video/quicktime',
@@ -57,7 +57,7 @@ export function validateVideoFileBasic(file: File): void {
 
   if (file.size > MAX_VIDEO_FILE_BYTES) {
     throw new VideoValidationError(
-      'Video file is larger than 1 GB. Please use a 1080p or smaller clip under 5 minutes.'
+      'Video file is larger than 4 GB. Please use a file under 30 minutes.'
     );
   }
 }
@@ -98,7 +98,7 @@ export function inspectVideoMetadata(file: File): Promise<VideoMetadata> {
         const secs = Math.round(durationSec % 60);
         reject(
           new VideoValidationError(
-            `This video is ${mins}m ${secs}s long. AutoCut supports videos up to 5 minutes (300s) for instant in-browser editing.`
+            `This video is ${mins}m ${secs}s long. AutoCut supports videos up to 30 minutes (1800s) processed in smooth parts.`
           )
         );
         return;

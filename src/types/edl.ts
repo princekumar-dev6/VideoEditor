@@ -31,6 +31,24 @@ export type MusicMood =
   | 'tech'
   | 'corporate';
 
+export type VoiceProfile = 'studio-podcast' | 'movie-warm' | 'natural-clean';
+
+export interface TrimmedClipRange {
+  id: string;
+  clipIndex: number;
+  fileName: string;
+  startSec: number;
+  endSec: number;
+  excluded?: boolean;
+}
+
+export interface CustomChapter {
+  id: string;
+  /** Timestamp (seconds) on the combined pre-edit kept timeline */
+  timeSec: number;
+  title: string;
+}
+
 export type ColorGradePreset =
   | 'natural'
   | 'crisp'
@@ -61,12 +79,14 @@ export interface DirectorSettings {
   cutPacing: CutPacing;
   musicMood: MusicMood;
   musicVolume: number; // 0.05..0.45
+  voiceProfile: VoiceProfile;
   sfxEnabled: boolean;
   colorGrade: ColorGradePreset;
   motionGraphicsEnabled: boolean;
   progressBarEnabled: boolean;
   transitionsEnabled: boolean;
   autoChaptersEnabled: boolean;
+  customChapters: CustomChapter[];
   channelBranding: ChannelBranding;
   variationSeed: number;
 }
@@ -94,6 +114,10 @@ export interface SpeechSegment {
   sourceStart: number;
   /** End time in the source video clip (seconds) */
   sourceEnd: number;
+  /** Optional start time in the concatenated kept-audio PCM buffer (seconds) */
+  audioSourceStart?: number;
+  /** Optional end time in the concatenated kept-audio PCM buffer (seconds) */
+  audioSourceEnd?: number;
   /** Start time in the edited output timeline (seconds) */
   outputStart: number;
   /** End time in the edited output timeline (seconds) */

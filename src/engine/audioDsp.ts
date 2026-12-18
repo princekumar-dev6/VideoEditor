@@ -6,6 +6,7 @@ import type {
   EditDecisionList,
   EditVibe,
   SpeechSegment,
+  VoiceProfile,
 } from '../types/edl';
 
 export interface AudioProcessOptions {
@@ -15,6 +16,8 @@ export interface AudioProcessOptions {
   sourceDurationSec: number;
   targetLufs?: number;
   cutPacing?: CutPacing;
+  voiceProfile?: VoiceProfile;
+  onChunkProgress?: (chunkIdx: number, totalChunks: number) => void;
 }
 
 export interface AudioProcessResult {
@@ -686,16 +689,24 @@ export function spliceEditedAudio(
   segments: SpeechSegment[],
   clipOffsetsSec?: number[]
 ): Float32Array {
+  const getRange = (seg: SpeechSegment) => {
+    if (
+      typeof seg.audioSourceStart === 'number' &&
+      typeof seg.audioSourceEnd === 'number'
+    ) {
+      return { start: seg.audioSourceStart, end: seg.audioSourceEnd };
+    }
+    const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
+    return { start: clipBase + seg.sourceStart, end: clipBase + seg.sourceEnd };
+  };
+
   const totalOutSamples = segments.reduce((acc, seg) => {
     if (seg.kind === 'intro' || seg.kind === 'chapter') {
       return acc + Math.max(0, Math.round((seg.outputEnd - seg.outputStart) * sampleRate));
     }
-    const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
-    const sStart = Math.floor((clipBase + seg.sourceStart) * sampleRate);
-    const sEnd = Math.min(
-      cleanedPcm.length,
-      Math.floor((clipBase + seg.sourceEnd) * sampleRate)
-    );
+    const { start, end } = getRange(seg);
+    const sStart = Math.floor(start * sampleRate);
+    const sEnd = Math.min(cleanedPcm.length, Math.floor(end * sampleRate));
     return acc + Math.max(0, sEnd - sStart);
   }, 0);
 
@@ -705,7 +716,6 @@ export function spliceEditedAudio(
 
   for (const seg of segments) {
     if (seg.kind === 'intro' || seg.kind === 'chapter') {
-      // Leave clean silence during intro/chapter cards so background music & SFX shine
       const len = Math.max(
         0,
         Math.round((seg.outputEnd - seg.outputStart) * sampleRate)
@@ -714,12 +724,9 @@ export function spliceEditedAudio(
       continue;
     }
 
-    const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
-    const sStart = Math.max(0, Math.floor((clipBase + seg.sourceStart) * sampleRate));
-    const sEnd = Math.min(
-      cleanedPcm.length,
-      Math.floor((clipBase + seg.sourceEnd) * sampleRate)
-    );
+    const { start, end } = getRange(seg);
+    const sStart = Math.max(0, Math.floor(start * sampleRate));
+    const sEnd = Math.min(cleanedPcm.length, Math.floor(end * sampleRate));
     const len = Math.max(0, sEnd - sStart);
 
     for (let i = 0; i < len && writePos + i < output.length; i++) {
@@ -737,22 +744,136 @@ export function spliceEditedAudio(
   return output;
 }
 
+/**
+ * Peaking EQ biquad filter (Audio EQ Cookbook) for broadcast vocal shaping.
+ */
+function applyPeakingEq(
+  input: Float32Array,
+  sampleRate: number,
+  centerHz: number,
+  q: number,
+  gainDb: number
+): Float32Array {
+  if (Math.abs(gainDb) < 0.1 || centerHz >= sampleRate * 0.45) {
+    return input;
+  }
+  const output = new Float32Array(input.length);
+  const a = Math.pow(10, gainDb / 40);
+  const w0 = (2 * Math.PI * centerHz) / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = sinW0 / (2 * q);
+
+  const b0 = 1 + alpha * a;
+  const b1 = -2 * cosW0;
+  const b2 = 1 - alpha * a;
+  const a0 = 1 + alpha / a;
+  const a1 = -2 * cosW0;
+  const a2 = 1 - alpha / a;
+
+  const nb0 = b0 / a0;
+  const nb1 = b1 / a0;
+  const nb2 = b2 / a0;
+  const na1 = a1 / a0;
+  const na2 = a2 / a0;
+
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+
+  for (let i = 0; i < input.length; i++) {
+    const x0 = input[i];
+    const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+    output[i] = y0;
+    x2 = x1;
+    x1 = x0;
+    y2 = y1;
+    y1 = y0;
+  }
+  return output;
+}
+
+/**
+ * Movie / Podcast Studio Voice Enhancer:
+ * Adds Shure-SM7B-style chest warmth (155Hz), removes boxy room mud (330Hz),
+ * boosts vocal articulation (3.4kHz), adds subtle analog tube warmth, and tames harsh sibilance.
+ */
+export function applyStudioVoiceEnhancement(
+  input: Float32Array,
+  sampleRate: number,
+  profile: VoiceProfile = 'studio-podcast'
+): Float32Array {
+  if (profile === 'natural-clean') {
+    return input;
+  }
+
+  const isMovie = profile === 'movie-warm';
+  // 1. Proximity chest warmth
+  let sig = applyPeakingEq(input, sampleRate, isMovie ? 145 : 165, 1.1, isMovie ? 4.8 : 3.4);
+  // 2. De-mud boxy room resonance
+  sig = applyPeakingEq(sig, sampleRate, 330, 1.3, isMovie ? -4.0 : -3.4);
+  // 3. Vocal clarity & crisp presence
+  sig = applyPeakingEq(sig, sampleRate, isMovie ? 3100 : 3400, 1.2, isMovie ? 2.8 : 3.6);
+  // 4. Gentle de-ess tame around 6.8kHz
+  sig = applyPeakingEq(sig, sampleRate, 6800, 2.2, -1.8);
+
+  // 5. Subtle analog studio warmth saturation (harmonic richness without distortion)
+  const drive = isMovie ? 1.28 : 1.16;
+  const norm = Math.tanh(drive);
+  for (let i = 0; i < sig.length; i++) {
+    sig[i] = Math.tanh(sig[i] * drive) / norm;
+  }
+
+  return sig;
+}
+
 export function runAudioAndEdlPipeline(
   rawMonoPcm: Float32Array,
   options: AudioProcessOptions
 ): AudioProcessResult {
   const targetLufs = options.targetLufs ?? -14;
+  const voiceProfile = options.voiceProfile ?? 'studio-podcast';
 
-  // 1. High-pass filter (115Hz) to remove deep traffic & desk rumble
-  const hp = applyHighPassFilter(rawMonoPcm, options.sampleRate, 115);
+  // Process long videos in smooth 60-second chunks so 10-30 min videos never stall
+  const chunkSamples = Math.max(options.sampleRate * 60, 1);
+  const totalChunks = Math.max(1, Math.ceil(rawMonoPcm.length / chunkSamples));
+  const denoisedFull = new Float32Array(rawMonoPcm.length);
 
-  // 2. Real STFT Spectral Subtraction denoiser + voice presence EQ
-  const { output: denoised, noiseFloorDb, noiseReductionDb } =
-    applyNoiseSuppression(hp, options.sampleRate);
+  let noiseFloorSum = 0;
+  let noiseRedSum = 0;
 
-  // 3. Compression & -14 LUFS loudness normalization
+  for (let c = 0; c < totalChunks; c++) {
+    options.onChunkProgress?.(c + 1, totalChunks);
+    const start = c * chunkSamples;
+    const end = Math.min(rawMonoPcm.length, start + chunkSamples);
+    const chunk = rawMonoPcm.subarray(start, end);
+
+    // 1. High-pass filter (115Hz) to remove deep traffic & desk rumble
+    const hp = applyHighPassFilter(chunk, options.sampleRate, 115);
+
+    // 2. Real STFT Spectral Subtraction denoiser + tonal car-horn suppressor
+    const { output: denoisedChunk, noiseFloorDb, noiseReductionDb } =
+      applyNoiseSuppression(hp, options.sampleRate);
+
+    // 3. Movie / Podcast Studio Voice Enhancement
+    const enhancedChunk = applyStudioVoiceEnhancement(
+      denoisedChunk,
+      options.sampleRate,
+      voiceProfile
+    );
+
+    denoisedFull.set(enhancedChunk, start);
+    noiseFloorSum += noiseFloorDb;
+    noiseRedSum += noiseReductionDb;
+  }
+
+  const noiseFloorDb = Math.round((noiseFloorSum / totalChunks) * 10) / 10;
+  const noiseReductionDb = Math.round(noiseRedSum / totalChunks);
+
+  // 4. Compression & -14 LUFS loudness normalization
   const { output: cleanedPcm, originalLufs, gainAppliedDb, peakAmplitude } =
-    applyCompressionAndNormalize(denoised, targetLufs);
+    applyCompressionAndNormalize(denoisedFull, targetLufs);
 
   // 4. Smart silence detection & EDL generation
   const { segments, silencesRemovedCount } = detectSpeechSegments(
@@ -811,6 +932,7 @@ export function runAudioAndEdlPipeline(
           : 'balanced'),
     musicMood: options.vibe === 'podcast' ? 'none' : 'lofi',
     musicVolume: 0.22,
+    voiceProfile,
     sfxEnabled: options.vibe !== 'podcast',
     colorGrade: 'crisp',
     motionGraphicsEnabled:
@@ -819,6 +941,7 @@ export function runAudioAndEdlPipeline(
     transitionsEnabled:
       options.vibe !== 'podcast' && options.vibe !== 'minimal',
     autoChaptersEnabled: true,
+    customChapters: [],
     channelBranding: {
       channelName: '',
       tagline: '',

@@ -18,12 +18,14 @@ import {
   Layers,
   SplitSquareHorizontal,
   Tv,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type {
   AspectRatioOption,
   CaptionStyle,
   ChannelBranding,
   ColorGradePreset,
+  CustomChapter,
   DirectorSettings,
   EditVibe,
   ExportProgress,
@@ -31,8 +33,13 @@ import type {
   MusicMood,
   PipelineProgress,
   SpeechLanguageMode,
+  TrimmedClipRange,
+  VoiceProfile,
 } from './types/edl';
-import { detectBrowserCapabilities } from './engine/videoValidator';
+import {
+  detectBrowserCapabilities,
+  inspectVideoMetadata,
+} from './engine/videoValidator';
 import {
   instantEditTranscriptWord,
   instantUpdateCaptionStyle,
@@ -47,6 +54,7 @@ import { INTRO_ANIMATION_STYLES } from './engine/introAndChapterRenderer';
 import { exportEditedMp4 } from './engine/mp4Exporter';
 import { formatTime } from './engine/edlUtils';
 import { DropzoneView } from './components/DropzoneView';
+import { PreEditStudio, type StagedClip } from './components/PreEditStudio';
 import { ProcessingView } from './components/ProcessingView';
 import { PreviewPlayer } from './components/PreviewPlayer';
 import { FeedbackPanel } from './components/FeedbackPanel';
@@ -62,16 +70,29 @@ const CAPTION_PRESETS: Array<{ id: CaptionStyle; label: string }> = [
 export function App() {
   const capabilities = useMemo(() => detectBrowserCapabilities(), []);
 
+  // Pre-Edit Studio staged state (Step 2)
+  const [stagedClips, setStagedClips] = useState<StagedClip[]>([]);
+  const [ranges, setRanges] = useState<TrimmedClipRange[]>([]);
+  const [customChapters, setCustomChapters] = useState<CustomChapter[]>([]);
+  const [isLoadingFiles, setIsLoadingFiles] = useState(false);
+
+  // User-chosen studio options (configurable BEFORE editing!)
   const [vibe, setVibe] = useState<EditVibe>('auto');
   const [aspectRatio, setAspectRatio] = useState<AspectRatioOption>('original');
-  const [languageMode, setLanguageMode] = useState<SpeechLanguageMode>('hi-to-en');
+  const [languageMode, setLanguageMode] =
+    useState<SpeechLanguageMode>('hi-to-en');
   const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(true);
   const [autoChaptersEnabled, setAutoChaptersEnabled] = useState<boolean>(true);
+  const [musicMood, setMusicMood] = useState<MusicMood>('lofi');
+  const [voiceProfile, setVoiceProfile] =
+    useState<VoiceProfile>('studio-podcast');
+  const [colorGrade, setColorGrade] = useState<ColorGradePreset>('crisp');
   const [channelBranding, setChannelBranding] = useState<ChannelBranding>({
     channelName: '',
     tagline: '',
     introStyle: 'mosh-prism',
   });
+
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [processingFileName, setProcessingFileName] = useState<string>('');
   const [progress, setProgress] = useState<PipelineProgress>({
@@ -83,7 +104,9 @@ export function App() {
   const [versions, setVersions] = useState<ProcessedProject[]>([]);
   const [activeVersionIdx, setActiveVersionIdx] = useState<number>(0);
 
-  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(
+    null
+  );
   const [exportQuality, setExportQuality] = useState<1080 | 720>(1080);
   const [exportDoneNotice, setExportDoneNotice] = useState<boolean>(false);
   const [showTranscript, setShowTranscript] = useState<boolean>(false);
@@ -93,31 +116,74 @@ export function App() {
 
   const activeProject = versions[activeVersionIdx] ?? null;
 
-  const handleStartEditing = async (files: File[]) => {
+  // Step 1 -> Step 2: Upload files & open Pre-Edit Studio
+  const handleFilesUploaded = async (files: File[]) => {
+    setErrorMessage(null);
+    setIsLoadingFiles(true);
+    try {
+      const baseIdx = stagedClips.length;
+      const newClips: StagedClip[] = [];
+      const newRanges: TrimmedClipRange[] = [];
+
+      for (let i = 0; i < files.length; i++) {
+        const meta = await inspectVideoMetadata(files[i]);
+        const url = URL.createObjectURL(files[i]);
+        const clipIndex = baseIdx + i;
+        newClips.push({ file: files[i], url, metadata: meta });
+        newRanges.push({
+          id: `range-${clipIndex}-${Date.now()}`,
+          clipIndex,
+          fileName: meta.fileName,
+          startSec: 0,
+          endSec: meta.durationSec,
+        });
+      }
+
+      setStagedClips((prev) => [...prev, ...newClips]);
+      setRanges((prev) => [...prev, ...newRanges]);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Failed to inspect video file.'
+      );
+    } finally {
+      setIsLoadingFiles(false);
+    }
+  };
+
+  // Step 2 -> Step 3 -> Step 4: Run AI Auto-Edit on kept split ranges & manual options
+  const handleStartAutoEdit = async () => {
+    if (stagedClips.length === 0) return;
     setErrorMessage(null);
     setExportDoneNotice(false);
     setShowTranscript(false);
     setProcessingFileName(
-      files.length > 1
-        ? `${files.length} clips (${files[0].name} + more)`
-        : files[0]?.name ?? 'video'
+      stagedClips.length > 1
+        ? `${stagedClips.length} merged clips`
+        : stagedClips[0].metadata.fileName
     );
     setProgress({
       stage: 'validating',
       percent: 5,
-      message: 'Starting local analysis...',
+      message: 'Starting local AI edit...',
     });
 
     try {
       const processed = await processRawVideos(
-        files,
+        stagedClips.map((c) => c.file),
         {
           vibe,
           aspectRatio,
           languageMode,
           captionsEnabled,
           autoChaptersEnabled,
+          customChapters,
+          musicMood,
+          voiceProfile,
+          colorGrade,
           channelBranding,
+          keptRanges: ranges,
+          preloadedClipMetadatas: stagedClips.map((c) => c.metadata),
+          preloadedVideoUrls: stagedClips.map((c) => c.url),
         },
         (next) => setProgress(next)
       );
@@ -129,6 +195,15 @@ export function App() {
       );
       setProgress({ stage: 'idle', percent: 0, message: '' });
     }
+  };
+
+  const handleBackToPreEdit = () => {
+    exportAbortRef.current?.abort();
+    setVersions([]);
+    setActiveVersionIdx(0);
+    setExportProgress(null);
+    setExportDoneNotice(false);
+    setProgress({ stage: 'idle', percent: 0, message: '' });
   };
 
   const handleRegenerateWithFeedback = (feedbackText: string) => {
@@ -232,9 +307,12 @@ export function App() {
     exportAbortRef.current?.abort();
   };
 
-  const handleReset = () => {
+  const handleFullReset = () => {
     exportAbortRef.current?.abort();
-    versions[0]?.videoUrls?.forEach((u) => URL.revokeObjectURL(u));
+    stagedClips.forEach((c) => URL.revokeObjectURL(c.url));
+    setStagedClips([]);
+    setRanges([]);
+    setCustomChapters([]);
     setVersions([]);
     setActiveVersionIdx(0);
     setErrorMessage(null);
@@ -261,54 +339,92 @@ export function App() {
             AutoCut <span className="text-violet-400">Free</span>
           </span>
           <span className="hidden sm:inline-block ml-1 px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-400">
-            v1.0 • 100% Local AI Editor
+            v2.0 • Studio Flow (Up to 30 Min)
           </span>
         </div>
 
-        {activeProject && (
-          <button
-            type="button"
-            onClick={handleReset}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-300 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            New Video
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {activeProject && (
+            <button
+              type="button"
+              onClick={handleBackToPreEdit}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-violet-200 bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 transition-colors"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Back to Split &amp; Options
+            </button>
+          )}
+          {(stagedClips.length > 0 || activeProject) && (
+            <button
+              type="button"
+              onClick={handleFullReset}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-300 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Start Over
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col items-center justify-center px-4 py-8 sm:py-10">
-        {!activeProject && !isProcessing && (
+        {/* Step 1: Clean Upload Screen */}
+        {stagedClips.length === 0 && !activeProject && !isProcessing && (
           <DropzoneView
-            vibe={vibe}
-            aspectRatio={aspectRatio}
-            languageMode={languageMode}
-            captionsEnabled={captionsEnabled}
-            autoChaptersEnabled={autoChaptersEnabled}
-            channelBranding={channelBranding}
             capabilities={capabilities}
+            isLoadingFiles={isLoadingFiles}
             errorMessage={errorMessage}
-            onChangeVibe={setVibe}
-            onChangeAspectRatio={setAspectRatio}
-            onChangeLanguageMode={setLanguageMode}
-            onChangeCaptionsEnabled={setCaptionsEnabled}
-            onChangeAutoChaptersEnabled={setAutoChaptersEnabled}
-            onChangeChannelBranding={setChannelBranding}
-            onStartEditing={handleStartEditing}
+            onFilesUploaded={handleFilesUploaded}
           />
         )}
 
+        {/* Step 2: Pre-Edit Studio (Split & Remove, Custom Chapters, Music, Voice, Intro) */}
+        {stagedClips.length > 0 && !activeProject && !isProcessing && (
+          <div className="w-full flex flex-col gap-4">
+            {errorMessage && (
+              <div className="max-w-5xl w-full mx-auto p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
+                {errorMessage}
+              </div>
+            )}
+            <PreEditStudio
+              stagedClips={stagedClips}
+              ranges={ranges}
+              customChapters={customChapters}
+              vibe={vibe}
+              aspectRatio={aspectRatio}
+              languageMode={languageMode}
+              captionsEnabled={captionsEnabled}
+              autoChaptersEnabled={autoChaptersEnabled}
+              musicMood={musicMood}
+              voiceProfile={voiceProfile}
+              colorGrade={colorGrade}
+              channelBranding={channelBranding}
+              onChangeRanges={setRanges}
+              onChangeCustomChapters={setCustomChapters}
+              onAddMoreFiles={handleFilesUploaded}
+              onChangeVibe={setVibe}
+              onChangeAspectRatio={setAspectRatio}
+              onChangeLanguageMode={setLanguageMode}
+              onChangeCaptionsEnabled={setCaptionsEnabled}
+              onChangeAutoChaptersEnabled={setAutoChaptersEnabled}
+              onChangeMusicMood={setMusicMood}
+              onChangeVoiceProfile={setVoiceProfile}
+              onChangeColorGrade={setColorGrade}
+              onChangeChannelBranding={setChannelBranding}
+              onStartAutoEdit={handleStartAutoEdit}
+            />
+          </div>
+        )}
+
+        {/* Step 3: Smooth Chunked Processing */}
         {isProcessing && (
-          <ProcessingView
-            fileName={processingFileName}
-            progress={progress}
-          />
+          <ProcessingView fileName={processingFileName} progress={progress} />
         )}
 
+        {/* Step 4: Live Edited Preview, Feedback Regeneration & Export */}
         {activeProject && !isProcessing && (
           <div className="w-full max-w-4xl mx-auto flex flex-col gap-5">
-            {/* Live Preview Player */}
             <PreviewPlayer
               key={`${activeProject.metadata.id}-v${activeProject.edl.version}`}
               videoUrls={activeProject.videoUrls}
@@ -321,7 +437,6 @@ export function App() {
               sampleRate={activeProject.sampleRate}
             />
 
-            {/* Optional Non-Blocking Whisper Warning */}
             {activeProject.transcriptionWarning && (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
@@ -329,12 +444,12 @@ export function App() {
               </div>
             )}
 
-            {/* Stats & Summary Strip */}
+            {/* Stats Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-3.5 rounded-xl bg-zinc-900/70 border border-zinc-800 flex items-center gap-3">
                 <Clock className="w-4 h-4 text-violet-400 shrink-0" />
                 <div>
-                  <p className="text-xs text-zinc-400">Trimmed</p>
+                  <p className="text-xs text-zinc-400">Edited Length</p>
                   <p className="text-sm font-semibold text-white">
                     {formatTime(activeProject.edl.outputDurationSec)}{' '}
                     <span className="text-xs font-normal text-emerald-400">
@@ -347,7 +462,7 @@ export function App() {
               <div className="p-3.5 rounded-xl bg-zinc-900/70 border border-zinc-800 flex items-center gap-3">
                 <Volume2 className="w-4 h-4 text-fuchsia-400 shrink-0" />
                 <div>
-                  <p className="text-xs text-zinc-400">Audio Polish</p>
+                  <p className="text-xs text-zinc-400">Studio Voice</p>
                   <p className="text-sm font-semibold text-white">
                     -{activeProject.edl.audioStats.noiseReductionDb} dB • -14 LUFS
                   </p>
@@ -361,7 +476,7 @@ export function App() {
                   <p className="text-sm font-semibold text-white">
                     {activeProject.edl.transcriptWordCount > 0
                       ? `${activeProject.edl.transcriptWordCount} words`
-                      : 'None'}
+                      : 'Off'}
                   </p>
                 </div>
               </div>
@@ -378,9 +493,9 @@ export function App() {
               </div>
             </div>
 
-            {/* Action Bar: Caption Presets + Export + Instant Retry */}
+            {/* Live Tweaks & Export Card */}
             <div className="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-col gap-4">
-              {/* Caption Preset Row */}
+              {/* Captions */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 mr-1">
@@ -406,30 +521,30 @@ export function App() {
                   })}
                 </div>
 
-                {activeProject.transcript && activeProject.transcript.words.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTranscript((s) => !s)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition-colors"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    Fix Typos
-                    {showTranscript ? (
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                )}
+                {activeProject.transcript &&
+                  activeProject.transcript.words.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTranscript((s) => !s)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      Fix Typos
+                      {showTranscript ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
               </div>
 
-              {/* Audio Library, Color Grading & Motion Graphics Row */}
+              {/* Audio Library, Color & Toggles */}
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-zinc-800/80">
-                {/* Free Audio Library Selector */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 mr-1">
                     <Music className="w-3.5 h-3.5 text-fuchsia-400" />
-                    Audio Library:
+                    Music:
                   </span>
                   {AUDIO_LIBRARY_TRACKS.map((track) => {
                     const active =
@@ -456,7 +571,6 @@ export function App() {
                   })}
                 </div>
 
-                {/* Color Look & Motion Graphics Toggle */}
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1.5">
                     <Palette className="w-3.5 h-3.5 text-amber-400" />
@@ -483,7 +597,8 @@ export function App() {
                     onClick={() =>
                       handleDirectorPatch({
                         motionGraphicsEnabled:
-                          !activeProject.edl.directorSettings.motionGraphicsEnabled,
+                          !activeProject.edl.directorSettings
+                            .motionGraphicsEnabled,
                       })
                     }
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
@@ -501,7 +616,8 @@ export function App() {
                     onClick={() =>
                       handleDirectorPatch({
                         autoChaptersEnabled:
-                          !activeProject.edl.directorSettings.autoChaptersEnabled,
+                          !activeProject.edl.directorSettings
+                            .autoChaptersEnabled,
                       })
                     }
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
@@ -511,7 +627,7 @@ export function App() {
                     }`}
                   >
                     <SplitSquareHorizontal className="w-3.5 h-3.5" />
-                    Auto Parts
+                    Chapters
                   </button>
                 </div>
               </div>
@@ -524,7 +640,10 @@ export function App() {
                 </span>
                 <input
                   type="text"
-                  value={activeProject.edl.directorSettings.channelBranding.channelName}
+                  value={
+                    activeProject.edl.directorSettings.channelBranding
+                      .channelName
+                  }
                   onChange={(e) =>
                     handleDirectorPatch({
                       channelBranding: {
@@ -538,7 +657,9 @@ export function App() {
                 />
                 <input
                   type="text"
-                  value={activeProject.edl.directorSettings.channelBranding.tagline}
+                  value={
+                    activeProject.edl.directorSettings.channelBranding.tagline
+                  }
                   onChange={(e) =>
                     handleDirectorPatch({
                       channelBranding: {
@@ -552,7 +673,10 @@ export function App() {
                 />
                 <select
                   aria-label="Channel intro animation style"
-                  value={activeProject.edl.directorSettings.channelBranding.introStyle}
+                  value={
+                    activeProject.edl.directorSettings.channelBranding
+                      .introStyle
+                  }
                   onChange={(e) =>
                     handleDirectorPatch({
                       channelBranding: {
@@ -571,11 +695,11 @@ export function App() {
                 </select>
               </div>
 
-              {/* Collapsible Quick Transcript Typo Fixer */}
+              {/* Collapsible Transcript Fixer */}
               {showTranscript && activeProject.transcript && (
                 <div className="p-3.5 rounded-xl bg-zinc-950/90 border border-zinc-800 max-h-40 overflow-y-auto">
                   <p className="text-[11px] text-zinc-500 mb-2">
-                    Click any word to fix a caption typo (updates preview & export instantly):
+                    Click any word to fix a caption typo:
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {activeProject.transcript.words.map((word) =>
@@ -611,12 +735,12 @@ export function App() {
                 </div>
               )}
 
+              {/* Summary & Export */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <p className="text-sm font-medium text-zinc-100">
                   {activeProject.edl.summary}
                 </p>
 
-                {/* Primary Export CTA + Resolution Selector */}
                 <div className="flex items-center gap-2 shrink-0">
                   {!exportProgress && (
                     <select
@@ -653,13 +777,13 @@ export function App() {
                 </div>
               </div>
 
-              {/* Export Progress Bar with Live ETA */}
               {exportProgress && (
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-xs text-zinc-400">
                     <span>
-                      Hardware encoding {exportQuality}p MP4 ({exportProgress.currentFrame}/
-                      {exportProgress.totalFrames} frames)
+                      Hardware encoding {exportQuality}p MP4 (
+                      {exportProgress.currentFrame}/{exportProgress.totalFrames}{' '}
+                      frames)
                     </span>
                     <span>
                       {exportProgress.fpsSpeed > 0
@@ -686,7 +810,8 @@ export function App() {
               {exportDoneNotice && (
                 <div className="inline-flex items-center gap-2 text-xs text-emerald-400 font-medium">
                   <Check className="w-4 h-4" />
-                  MP4 downloaded with baked animated captions & enhanced audio!
+                  MP4 downloaded with studio voice, intros, chapters &amp;
+                  captions!
                 </div>
               )}
 
@@ -695,7 +820,6 @@ export function App() {
               )}
             </div>
 
-            {/* Feedback-Driven Regeneration & Version History Panel */}
             <FeedbackPanel
               versions={versions}
               activeVersionIdx={activeVersionIdx}

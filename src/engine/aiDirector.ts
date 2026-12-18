@@ -134,12 +134,14 @@ export function createDefaultDirectorSettings(
           : 'balanced',
     musicMood: getDefaultMusicMood(vibe),
     musicVolume: vibe === 'energetic' ? 0.26 : 0.22,
+    voiceProfile: 'studio-podcast',
     sfxEnabled: vibe !== 'podcast',
     colorGrade: getDefaultColorGrade(vibe),
     motionGraphicsEnabled: vibe !== 'minimal' && vibe !== 'podcast',
     progressBarEnabled: vibe !== 'podcast',
     transitionsEnabled: vibe !== 'minimal' && vibe !== 'podcast',
     autoChaptersEnabled: true,
+    customChapters: [],
     channelBranding: {
       channelName: '',
       tagline: '',
@@ -164,9 +166,14 @@ export function mapSourceTimeToOutput(
 ): number | null {
   for (const seg of segments) {
     if (seg.kind === 'intro' || seg.kind === 'chapter') continue;
-    const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
-    const absStart = clipBase + seg.sourceStart;
-    const absEnd = clipBase + seg.sourceEnd;
+    const absStart =
+      typeof seg.audioSourceStart === 'number'
+        ? seg.audioSourceStart
+        : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceStart;
+    const absEnd =
+      typeof seg.audioSourceEnd === 'number'
+        ? seg.audioSourceEnd
+        : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceEnd;
     if (
       combinedSourceTime >= absStart - 0.08 &&
       combinedSourceTime <= absEnd + 0.08
@@ -580,30 +587,68 @@ export function buildStructuredTimeline(
     0
   );
 
-  // Determine which video segment indices should open a new Chapter Part Card
-  const chapterStartIndices = new Set<number>();
-  if (settings.autoChaptersEnabled && totalVideoDur >= 20) {
+  // Determine which video segment indices open a Chapter Part Card
+  // Priority 1: User-defined custom chapters on the timeline
+  // Priority 2: Auto-create chapters if user didn't provide custom chapters
+  const chapterBySegIndex = new Map<number, string>();
+  const customList = (settings.customChapters ?? [])
+    .filter((c) => c.title.trim().length > 0)
+    .sort((a, b) => a.timeSec - b.timeSec);
+
+  if (customList.length > 0) {
+    for (const ch of customList) {
+      // Find the video segment closest to ch.timeSec in the combined kept audio timeline
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < videoSegs.length; i++) {
+        const seg = videoSegs[i];
+        const segAudioStart =
+          typeof seg.audioSourceStart === 'number'
+            ? seg.audioSourceStart
+            : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceStart;
+        const dist = Math.abs(segAudioStart - ch.timeSec);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      if (!chapterBySegIndex.has(bestIdx)) {
+        chapterBySegIndex.set(bestIdx, ch.title.trim());
+      }
+    }
+  } else if (settings.autoChaptersEnabled && totalVideoDur >= 20) {
     const uniqueClips = new Set(videoSegs.map((s) => s.clipIndex ?? 0));
     if (uniqueClips.size > 1) {
-      // Multi-clip merge: put a Part card at the start of every merged clip
       let lastClip = -1;
       videoSegs.forEach((seg, idx) => {
         const ci = seg.clipIndex ?? 0;
         if (ci !== lastClip) {
-          chapterStartIndices.add(idx);
+          chapterBySegIndex.set(idx, '');
           lastClip = ci;
         }
       });
     } else if (totalVideoDur >= 40) {
-      // Single long video: divide cleanly into 3-4 balanced parts
-      const targetParts = totalVideoDur >= 160 ? 4 : totalVideoDur >= 90 ? 3 : 2;
+      const targetParts =
+        totalVideoDur >= 600
+          ? 6
+          : totalVideoDur >= 300
+            ? 5
+            : totalVideoDur >= 160
+              ? 4
+              : totalVideoDur >= 90
+                ? 3
+                : 2;
       const partStep = totalVideoDur / targetParts;
-      chapterStartIndices.add(0);
+      chapterBySegIndex.set(0, '');
       let accum = 0;
       let nextBoundary = partStep;
       for (let i = 0; i < videoSegs.length; i++) {
-        if (i > 0 && accum >= nextBoundary && chapterStartIndices.size < targetParts) {
-          chapterStartIndices.add(i);
+        if (
+          i > 0 &&
+          accum >= nextBoundary &&
+          chapterBySegIndex.size < targetParts
+        ) {
+          chapterBySegIndex.set(i, '');
           nextBoundary += partStep;
         }
         accum += Math.max(0.05, videoSegs[i].sourceEnd - videoSegs[i].sourceStart);
@@ -636,15 +681,21 @@ export function buildStructuredTimeline(
   let partCounter = 0;
   for (let i = 0; i < videoSegs.length; i++) {
     const seg = videoSegs[i];
-    if (chapterStartIndices.has(i)) {
-      const clipBase = clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0;
+    if (chapterBySegIndex.has(i)) {
+      const customTitle = chapterBySegIndex.get(i) ?? '';
+      const segAudioStart =
+        typeof seg.audioSourceStart === 'number'
+          ? seg.audioSourceStart
+          : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceStart;
       const chapterDur = 1.8;
       const partNum = (partCounter + 1).toString().padStart(2, '0');
-      const title = extractChapterTitleFromTranscript(
-        transcript,
-        clipBase + seg.sourceStart,
-        partCounter
-      );
+      const title =
+        customTitle ||
+        extractChapterTitleFromTranscript(
+          transcript,
+          segAudioStart,
+          partCounter
+        );
       timeline.push({
         id: `seg-chapter-${partCounter}`,
         kind: 'chapter',

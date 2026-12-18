@@ -35,7 +35,21 @@ self.onmessage = (event: MessageEvent<AudioWorkerRequest>) => {
       message: 'Removing background noise & normalizing voice to -14 LUFS...',
     } satisfies AudioWorkerProgress);
 
-    const result = runAudioAndEdlPipeline(pcm, options);
+    const result = runAudioAndEdlPipeline(pcm, {
+      ...options,
+      onChunkProgress: (done, total) => {
+        const pct = Math.min(48, Math.round(24 + (done / Math.max(1, total)) * 24));
+        self.postMessage({
+          type: 'progress',
+          stage: 'cleaning_audio',
+          percent: pct,
+          message:
+            total > 1
+              ? `Denoising traffic/horns & applying Studio Voice (Part ${done}/${total})...`
+              : 'Denoising traffic/horns & applying Movie/Podcast Studio Voice...',
+        } satisfies AudioWorkerProgress);
+      },
+    });
 
     self.postMessage({
       type: 'progress',

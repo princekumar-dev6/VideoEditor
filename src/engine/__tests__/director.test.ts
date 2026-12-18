@@ -139,4 +139,25 @@ describe('Resampler & AI Director v1', () => {
     expect(chapters[0].cardSubtitle).toBe('PART 01');
     expect(chapters[1].cardSubtitle).toBe('PART 02');
   });
+
+  it('uses user-defined custom chapters on timeline when provided', () => {
+    const settings = {
+      ...createDefaultDirectorSettings('auto', '16:9'),
+      autoChaptersEnabled: true,
+      customChapters: [
+        { id: 'c1', timeSec: 0, title: 'Build Production-Grade Apps with AI' },
+        { id: 'c2', timeSec: 20, title: 'Live Demo & Walkthrough' },
+      ],
+    };
+    const segs: SpeechSegment[] = [
+      { id: 's0', kind: 'video', clipIndex: 0, sourceStart: 0, sourceEnd: 18, audioSourceStart: 0, audioSourceEnd: 18, outputStart: 0, outputEnd: 18, energy: 0.2 },
+      { id: 's1', kind: 'video', clipIndex: 0, sourceStart: 20, sourceEnd: 40, audioSourceStart: 20, audioSourceEnd: 40, outputStart: 18, outputEnd: 38, energy: 0.2 },
+    ];
+
+    const timeline = buildStructuredTimeline(segs, null, settings);
+    const chapters = timeline.filter((s) => s.kind === 'chapter');
+    expect(chapters.length).toBe(2);
+    expect(chapters[0].cardTitle).toBe('Build Production-Grade Apps with AI');
+    expect(chapters[1].cardTitle).toBe('Live Demo & Walkthrough');
+  });
 });
