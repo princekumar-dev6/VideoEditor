@@ -1,4 +1,5 @@
 import type { ChannelBranding, IntroAnimationStyle } from '../types/edl';
+import { getBrandLogoImage } from './brandKitStore';
 
 export const INTRO_ANIMATION_STYLES: Array<{
   id: IntroAnimationStyle;
@@ -120,6 +121,9 @@ export function renderChannelIntroFrame(
   const name = (branding.channelName || 'YOUR CHANNEL').trim();
   const tagline = (branding.tagline || '').trim();
   const style = branding.introStyle;
+  const primaryColor = branding.primaryColor || '#8b5cf6';
+  const accentColor = branding.accentColor || '#f43f8e';
+  const logoImg = getBrandLogoImage(branding.logoDataUrl);
 
   const baseSide = Math.min(width, height);
   const cx = width / 2;
@@ -169,47 +173,56 @@ export function renderChannelIntroFrame(
     const rowStartX = cx - totalRowW / 2;
     const rowCenterY = tagline ? cy - activeTitleSize * 0.18 : cy;
 
-    // Dual-overlapping geometric prism badge (magenta + violet)
+    // Uploaded Brand Logo OR Dual-overlapping geometric prism badge
     ctx.save();
     ctx.translate(rowStartX + badgeSize / 2, rowCenterY);
     ctx.scale(badgeT, badgeT);
 
-    // Left magenta wing
-    ctx.save();
-    ctx.rotate(-0.22);
-    ctx.fillStyle = '#f43f8e';
-    drawRoundedRect(
-      ctx,
-      -badgeSize * 0.44,
-      -badgeSize * 0.44,
-      badgeSize * 0.56,
-      badgeSize * 0.88,
-      badgeSize * 0.18
-    );
-    ctx.fill();
-    ctx.restore();
+    if (logoImg) {
+      const aspect = logoImg.naturalWidth / Math.max(1, logoImg.naturalHeight);
+      const drawW = aspect >= 1 ? badgeSize : badgeSize * aspect;
+      const drawH = aspect >= 1 ? badgeSize / aspect : badgeSize;
+      ctx.shadowColor = primaryColor;
+      ctx.shadowBlur = 22;
+      ctx.drawImage(logoImg, -drawW / 2, -drawH / 2, drawW, drawH);
+    } else {
+      // Left accent wing
+      ctx.save();
+      ctx.rotate(-0.22);
+      ctx.fillStyle = accentColor;
+      drawRoundedRect(
+        ctx,
+        -badgeSize * 0.44,
+        -badgeSize * 0.44,
+        badgeSize * 0.56,
+        badgeSize * 0.88,
+        badgeSize * 0.18
+      );
+      ctx.fill();
+      ctx.restore();
 
-    // Right violet wing (translucent overlap creates rich purple prism center!)
-    ctx.save();
-    ctx.rotate(0.22);
-    ctx.fillStyle = 'rgba(139, 92, 246, 0.88)';
-    drawRoundedRect(
-      ctx,
-      -badgeSize * 0.12,
-      -badgeSize * 0.44,
-      badgeSize * 0.56,
-      badgeSize * 0.88,
-      badgeSize * 0.18
-    );
-    ctx.fill();
-    ctx.restore();
+      // Right primary wing
+      ctx.save();
+      ctx.rotate(0.22);
+      ctx.fillStyle = primaryColor;
+      ctx.globalAlpha = exitAlpha * 0.88;
+      drawRoundedRect(
+        ctx,
+        -badgeSize * 0.12,
+        -badgeSize * 0.44,
+        badgeSize * 0.56,
+        badgeSize * 0.88,
+        badgeSize * 0.18
+      );
+      ctx.fill();
+      ctx.restore();
 
-    // Subtle channel initial centered in monogram
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-    ctx.font = `900 ${Math.round(badgeSize * 0.44)}px "Inter", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(upperName.charAt(0) || 'A', 0, 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+      ctx.font = `900 ${Math.round(badgeSize * 0.44)}px "Inter", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(upperName.charAt(0) || 'A', 0, 2);
+    }
     ctx.restore();
 
     // Bold uppercase Channel Name
@@ -494,6 +507,179 @@ export function renderChapterCardFrame(
     2
   );
   ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Renders a sleek 3.0s Animated Brand Outro Card ("Like, Share & Subscribe" + Logo + Handle).
+ */
+export function renderChannelOutroFrame(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  branding: ChannelBranding,
+  progress: number,
+  width: number,
+  height: number
+): void {
+  const name = (branding.channelName || 'THANKS FOR WATCHING').trim();
+  const cta = (branding.outroCta || 'LIKE, SHARE & SUBSCRIBE').trim();
+  const handle = (branding.outroHandle || branding.tagline || '').trim();
+  const primaryColor = branding.primaryColor || '#8b5cf6';
+  const accentColor = branding.accentColor || '#f43f8e';
+  const logoImg = getBrandLogoImage(branding.logoDataUrl);
+
+  const baseSide = Math.min(width, height);
+  const cx = width / 2;
+  const cy = height / 2;
+
+  const enterT = easeOutCubic(Math.min(1, progress / 0.25));
+  const exitAlpha =
+    progress > 0.86 ? Math.max(0, 1 - (progress - 0.86) / 0.14) : 1;
+
+  ctx.save();
+  ctx.fillStyle = '#070712';
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle ambient brand glow
+  const glow = ctx.createRadialGradient(cx, cy, 10, cx, cy, baseSide * 0.65);
+  glow.addColorStop(0, `${primaryColor}33`);
+  glow.addColorStop(0.55, `${accentColor}14`);
+  glow.addColorStop(1, 'rgba(7, 7, 18, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.globalAlpha = exitAlpha * enterT;
+
+  const titleSize = Math.round(baseSide * 0.082);
+  const logoSize = Math.round(baseSide * 0.14);
+
+  // 1. Brand Logo or glowing monogram above title
+  const logoY = cy - titleSize * 1.45;
+  ctx.save();
+  ctx.translate(cx, logoY);
+  const logoScale = easeOutBack(Math.min(1, progress / 0.3));
+  ctx.scale(logoScale, logoScale);
+  if (logoImg) {
+    const aspect = logoImg.naturalWidth / Math.max(1, logoImg.naturalHeight);
+    const dw = aspect >= 1 ? logoSize : logoSize * aspect;
+    const dh = aspect >= 1 ? logoSize / aspect : logoSize;
+    ctx.shadowColor = primaryColor;
+    ctx.shadowBlur = 24;
+    ctx.drawImage(logoImg, -dw / 2, -dh / 2, dw, dh);
+  } else {
+    const badgeGrad = ctx.createLinearGradient(-logoSize / 2, -logoSize / 2, logoSize / 2, logoSize / 2);
+    badgeGrad.addColorStop(0, primaryColor);
+    badgeGrad.addColorStop(1, accentColor);
+    ctx.fillStyle = badgeGrad;
+    ctx.shadowColor = primaryColor;
+    ctx.shadowBlur = 24;
+    drawRoundedRect(ctx, -logoSize * 0.42, -logoSize * 0.42, logoSize * 0.84, logoSize * 0.84, logoSize * 0.24);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 ${Math.round(logoSize * 0.42)}px "Inter", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name.charAt(0).toUpperCase() || 'A', 0, 2);
+  }
+  ctx.restore();
+
+  // 2. Channel Name / Thanks Heading
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `900 ${titleSize}px "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(name.toUpperCase(), cx, cy - titleSize * 0.15);
+
+  // 3. Pulsing CTA Subscribe Pill Button
+  const pillT = easeOutBack(Math.max(0, (progress - 0.18) / 0.28));
+  const pulse = 1 + Math.sin(progress * Math.PI * 5) * 0.025;
+  const ctaFontSize = Math.max(15, Math.round(titleSize * 0.34));
+  ctx.font = `800 ${ctaFontSize}px "Inter", sans-serif`;
+  const ctaText = cta.toUpperCase();
+  const pillW = Math.min(width * 0.82, ctx.measureText(ctaText).width + ctaFontSize * 2.6);
+  const pillH = ctaFontSize * 2.25;
+  const pillY = cy + titleSize * 0.88;
+
+  ctx.save();
+  ctx.translate(cx, pillY);
+  ctx.scale(pillT * pulse, pillT * pulse);
+  const pillGrad = ctx.createLinearGradient(-pillW / 2, 0, pillW / 2, 0);
+  pillGrad.addColorStop(0, primaryColor);
+  pillGrad.addColorStop(1, accentColor);
+  ctx.fillStyle = pillGrad;
+  ctx.shadowColor = accentColor;
+  ctx.shadowBlur = 24;
+  drawRoundedRect(ctx, -pillW / 2, -pillH / 2, pillW, pillH, pillH / 2);
+  ctx.fill();
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(ctaText, 0, 1);
+  ctx.restore();
+
+  // 4. Optional Handle / Tagline below
+  if (handle) {
+    const hSize = Math.max(13, Math.round(titleSize * 0.26));
+    ctx.fillStyle = '#a1a1aa';
+    ctx.font = `600 ${hSize}px "Inter", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawTrackedText(ctx, handle.toUpperCase(), cx, pillY + pillH * 0.95, hSize * 0.22);
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Renders a subtle Brand Kit corner watermark on video frames when enabled.
+ */
+export function renderBrandWatermark(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  branding: ChannelBranding,
+  width: number,
+  height: number
+): void {
+  if (!branding?.showWatermark) return;
+  const logoImg = getBrandLogoImage(branding.logoDataUrl);
+  const name = branding.channelName.trim();
+  if (!logoImg && !name) return;
+
+  const baseSide = Math.min(width, height);
+  const pad = Math.round(baseSide * 0.032);
+  const logoSize = Math.round(baseSide * 0.044);
+  const fontSize = Math.max(12, Math.round(baseSide * 0.024));
+
+  ctx.save();
+  ctx.globalAlpha = 0.68;
+
+  ctx.font = `700 ${fontSize}px "Inter", sans-serif`;
+  const textW = name ? ctx.measureText(name).width : 0;
+  const badgeW =
+    (logoImg ? logoSize + (name ? 8 : 0) : 0) + textW + pad * 0.9;
+  const badgeH = Math.max(logoSize, fontSize) + pad * 0.55;
+
+  const x = width - badgeW - pad;
+  const y = pad + 8;
+
+  ctx.fillStyle = 'rgba(9, 9, 11, 0.55)';
+  drawRoundedRect(ctx, x, y, badgeW, badgeH, badgeH / 2);
+  ctx.fill();
+
+  let cursorX = x + pad * 0.45;
+  if (logoImg) {
+    ctx.drawImage(logoImg, cursorX, y + (badgeH - logoSize) / 2, logoSize, logoSize);
+    cursorX += logoSize + 8;
+  }
+
+  if (name) {
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name, cursorX, y + badgeH / 2);
+  }
 
   ctx.restore();
 }

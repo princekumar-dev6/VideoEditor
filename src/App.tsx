@@ -51,6 +51,7 @@ import {
 import { AUDIO_LIBRARY_TRACKS } from './engine/audioLibrary';
 import { COLOR_GRADE_PRESETS } from './engine/visualEffects';
 import { INTRO_ANIMATION_STYLES } from './engine/introAndChapterRenderer';
+import { loadSavedBrandKit, saveBrandKit } from './engine/brandKitStore';
 import { exportEditedMp4 } from './engine/mp4Exporter';
 import { formatTime } from './engine/edlUtils';
 import { DropzoneView } from './components/DropzoneView';
@@ -87,11 +88,14 @@ export function App() {
   const [voiceProfile, setVoiceProfile] =
     useState<VoiceProfile>('studio-podcast');
   const [colorGrade, setColorGrade] = useState<ColorGradePreset>('crisp');
-  const [channelBranding, setChannelBranding] = useState<ChannelBranding>({
-    channelName: '',
-    tagline: '',
-    introStyle: 'mosh-prism',
-  });
+  const [channelBranding, setChannelBranding] = useState<ChannelBranding>(() =>
+    loadSavedBrandKit()
+  );
+
+  const handleUpdateBrandKit = (next: ChannelBranding) => {
+    setChannelBranding(next);
+    saveBrandKit(next);
+  };
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [processingFileName, setProcessingFileName] = useState<string>('');
@@ -234,6 +238,9 @@ export function App() {
 
   const handleDirectorPatch = (patch: Partial<DirectorSettings>) => {
     if (!activeProject) return;
+    if (patch.channelBranding) {
+      handleUpdateBrandKit(patch.channelBranding);
+    }
     setVersions((prev) =>
       prev.map((proj, idx) =>
         idx === activeVersionIdx
@@ -339,7 +346,7 @@ export function App() {
             AutoCut <span className="text-violet-400">Free</span>
           </span>
           <span className="hidden sm:inline-block ml-1 px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-400">
-            v2.0 • Studio Flow (Up to 30 Min)
+            Iteration 6 • Neural RNNoise &amp; Brand Kit
           </span>
         </div>
 
@@ -411,7 +418,7 @@ export function App() {
               onChangeMusicMood={setMusicMood}
               onChangeVoiceProfile={setVoiceProfile}
               onChangeColorGrade={setColorGrade}
-              onChangeChannelBranding={setChannelBranding}
+              onChangeChannelBranding={handleUpdateBrandKit}
               onStartAutoEdit={handleStartAutoEdit}
             />
           </div>
@@ -693,6 +700,27 @@ export function App() {
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleDirectorPatch({
+                      channelBranding: {
+                        ...activeProject.edl.directorSettings.channelBranding,
+                        outroEnabled:
+                          !activeProject.edl.directorSettings.channelBranding
+                            .outroEnabled,
+                      },
+                    })
+                  }
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                    activeProject.edl.directorSettings.channelBranding
+                      .outroEnabled
+                      ? 'bg-fuchsia-600/20 border-fuchsia-500 text-fuchsia-200'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-500'
+                  }`}
+                >
+                  Outro Card
+                </button>
               </div>
 
               {/* Collapsible Transcript Fixer */}

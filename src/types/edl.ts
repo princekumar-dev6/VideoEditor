@@ -56,6 +56,34 @@ export type ColorGradePreset =
   | 'cinematic'
   | 'vibrant';
 
+export type WallpaperStyle =
+  | 'aurora-violet'
+  | 'sunset-mesh'
+  | 'ocean-glass'
+  | 'midnight-slate'
+  | 'emerald-glow'
+  | 'blurred-video';
+
+export interface ScreenStudioSettings {
+  enabled: boolean;
+  wallpaper: WallpaperStyle;
+  paddingRatio: number; // 0.05..0.14
+  cornerRadius: number; // px at 1080p scale
+  windowChrome: boolean;
+}
+
+export interface ZoomTargetCue {
+  id: string;
+  outputStart: number;
+  outputEnd: number;
+  /** Normalized horizontal click coordinate (0..1) */
+  focusX: number;
+  /** Normalized vertical click coordinate (0..1) */
+  focusY: number;
+  /** Target zoom multiplier (1.4..2.2) */
+  zoom: number;
+}
+
 export type SfxType = 'whoosh' | 'pop' | 'ding' | 'riser';
 
 export type MotionGraphicType = 'hook-title' | 'stat-callout' | 'lower-third';
@@ -64,6 +92,13 @@ export interface ChannelBranding {
   channelName: string;
   tagline: string;
   introStyle: IntroAnimationStyle;
+  primaryColor?: string;
+  accentColor?: string;
+  logoDataUrl?: string;
+  showWatermark?: boolean;
+  outroEnabled?: boolean;
+  outroCta?: string;
+  outroHandle?: string;
 }
 
 export interface DirectorSettings {
@@ -88,6 +123,8 @@ export interface DirectorSettings {
   autoChaptersEnabled: boolean;
   customChapters: CustomChapter[];
   channelBranding: ChannelBranding;
+  screenStudio: ScreenStudioSettings;
+  zoomTargets: ZoomTargetCue[];
   variationSeed: number;
 }
 
@@ -102,7 +139,7 @@ export interface VideoMetadata {
   estimatedFps: number;
 }
 
-export type TimelineSegmentKind = 'video' | 'intro' | 'chapter';
+export type TimelineSegmentKind = 'video' | 'intro' | 'chapter' | 'outro';
 
 export interface SpeechSegment {
   id: string;

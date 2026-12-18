@@ -18,9 +18,12 @@ import {
 } from '../engine/visualEffects';
 import { evaluateReframeAtSourceTime } from '../engine/smartReframe';
 import {
+  renderBrandWatermark,
   renderChannelIntroFrame,
+  renderChannelOutroFrame,
   renderChapterCardFrame,
 } from '../engine/introAndChapterRenderer';
+import { preloadBrandLogoImage } from '../engine/brandKitStore';
 
 interface PreviewPlayerProps {
   videoUrls: string[];
@@ -168,6 +171,22 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         return;
       }
 
+      // 2b. Animated Brand Outro Card
+      if (seg.kind === 'outro') {
+        if (activeClipIdxRef.current >= 0) {
+          videoRefs.current[activeClipIdxRef.current]?.pause();
+          activeClipIdxRef.current = -1;
+        }
+        renderChannelOutroFrame(
+          ctx,
+          edl.directorSettings.channelBranding,
+          mapped.segmentProgress,
+          canvas.width,
+          canvas.height
+        );
+        return;
+      }
+
       // 3. Video Segment (supports multi-clip merging via clipIndex)
       const clipIdx = seg.clipIndex ?? 0;
       const video = videoRefs.current[clipIdx];
@@ -242,6 +261,13 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
             settings?.progressBarEnabled ?? true,
             outputTimeSec,
             edl.outputDurationSec,
+            canvas.width,
+            canvas.height
+          );
+
+          renderBrandWatermark(
+            ctx,
+            settings.channelBranding,
             canvas.width,
             canvas.height
           );
@@ -348,8 +374,17 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   );
 
   useEffect(() => {
-    renderFrameAt(currentTime, true);
-  }, [videoReady, edl, compareRaw, renderFrameAt]); // eslint-disable-line react-hooks/exhaustive-deps
+    void preloadBrandLogoImage(
+      edl.directorSettings?.channelBranding?.logoDataUrl
+    ).then(() => {
+      renderFrameAt(currentTime, true);
+    });
+  }, [
+    videoReady,
+    edl,
+    compareRaw,
+    renderFrameAt,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keyboard shortcuts
   useEffect(() => {

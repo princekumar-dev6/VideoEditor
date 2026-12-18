@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
+    "@shiguredo/rnnoise-wasm": "^2025.1.5",
     "lucide-react": "^0.475.0",
     "mp4-muxer": "^5.1.3",
     "react": "^19.0.0",

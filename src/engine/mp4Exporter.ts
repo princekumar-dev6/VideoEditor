@@ -18,9 +18,12 @@ import {
 } from './visualEffects';
 import { evaluateReframeAtSourceTime } from './smartReframe';
 import {
+  renderBrandWatermark,
   renderChannelIntroFrame,
+  renderChannelOutroFrame,
   renderChapterCardFrame,
 } from './introAndChapterRenderer';
+import { preloadBrandLogoImage } from './brandKitStore';
 
 export interface ExportMp4Options {
   videoUrls: string[];
@@ -141,6 +144,9 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
 
   const totalFrames = Math.max(1, Math.ceil(edl.outputDurationSec * fps));
 
+  // Preload Brand Kit logo if uploaded
+  await preloadBrandLogoImage(edl.directorSettings?.channelBranding?.logoDataUrl);
+
   // Load offscreen video elements for all merged clips
   const videos: HTMLVideoElement[] = [];
   for (const url of videoUrls) {
@@ -259,6 +265,14 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
           width,
           height
         );
+      } else if (seg.kind === 'outro') {
+        renderChannelOutroFrame(
+          ctx,
+          settings.channelBranding,
+          mapped.segmentProgress,
+          width,
+          height
+        );
       } else {
         const clipIdx = seg.clipIndex ?? 0;
         const vid = videos[clipIdx] ?? videos[0];
@@ -312,6 +326,8 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
           width,
           height
         );
+
+        renderBrandWatermark(ctx, settings.channelBranding, width, height);
 
         if (settings?.captionsEnabled !== false) {
           renderAnimatedCaptions(

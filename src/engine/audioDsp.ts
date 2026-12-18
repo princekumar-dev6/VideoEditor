@@ -701,7 +701,7 @@ export function spliceEditedAudio(
   };
 
   const totalOutSamples = segments.reduce((acc, seg) => {
-    if (seg.kind === 'intro' || seg.kind === 'chapter') {
+    if (seg.kind === 'intro' || seg.kind === 'chapter' || seg.kind === 'outro') {
       return acc + Math.max(0, Math.round((seg.outputEnd - seg.outputStart) * sampleRate));
     }
     const { start, end } = getRange(seg);
@@ -715,7 +715,7 @@ export function spliceEditedAudio(
   let writePos = 0;
 
   for (const seg of segments) {
-    if (seg.kind === 'intro' || seg.kind === 'chapter') {
+    if (seg.kind === 'intro' || seg.kind === 'chapter' || seg.kind === 'outro') {
       const len = Math.max(
         0,
         Math.round((seg.outputEnd - seg.outputStart) * sampleRate)

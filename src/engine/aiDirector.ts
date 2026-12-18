@@ -165,7 +165,7 @@ export function mapSourceTimeToOutput(
   clipOffsetsSec?: number[]
 ): number | null {
   for (const seg of segments) {
-    if (seg.kind === 'intro' || seg.kind === 'chapter') continue;
+    if (seg.kind === 'intro' || seg.kind === 'chapter' || seg.kind === 'outro') continue;
     const absStart =
       typeof seg.audioSourceStart === 'number'
         ? seg.audioSourceStart
@@ -723,6 +723,27 @@ export function buildStructuredTimeline(
     cursor += dur;
   }
 
+  // 3. Optional 3.0s Animated Brand Outro Card
+  if (
+    settings.channelBranding?.outroEnabled &&
+    (settings.channelBranding.channelName?.trim() ||
+      settings.channelBranding.outroCta?.trim())
+  ) {
+    const outroDur = 3.0;
+    timeline.push({
+      id: 'seg-outro',
+      kind: 'outro',
+      clipIndex: 0,
+      sourceStart: 0,
+      sourceEnd: 0,
+      outputStart: Math.round(cursor * 1000) / 1000,
+      outputEnd: Math.round((cursor + outroDur) * 1000) / 1000,
+      energy: 0,
+      cardTitle: settings.channelBranding.channelName?.trim() || 'Thanks for Watching',
+      cardSubtitle: settings.channelBranding.outroCta?.trim() || 'LIKE, SHARE & SUBSCRIBE',
+    });
+  }
+
   return timeline;
 }
 
@@ -751,6 +772,13 @@ export function generateSfxCues(
           id: `sfx-ch-${sfx.length}`,
           type: 'whoosh',
           outputTime: Math.max(0, seg.outputStart),
+          gain: 0.28,
+        });
+      } else if (seg.kind === 'outro') {
+        sfx.push({
+          id: `sfx-outro-${sfx.length}`,
+          type: 'ding',
+          outputTime: Math.max(0, seg.outputStart + 0.08),
           gain: 0.28,
         });
       }

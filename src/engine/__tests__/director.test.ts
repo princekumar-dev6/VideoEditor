@@ -160,4 +160,26 @@ describe('Resampler & AI Director v1', () => {
     expect(chapters[0].cardTitle).toBe('Build Production-Grade Apps with AI');
     expect(chapters[1].cardTitle).toBe('Live Demo & Walkthrough');
   });
+
+  it('appends a 3.0s Animated Brand Outro Card block when outroEnabled is true', () => {
+    const settings = {
+      ...createDefaultDirectorSettings('auto', '16:9'),
+      autoChaptersEnabled: false,
+      channelBranding: {
+        channelName: 'MOSH',
+        tagline: 'CODING MADE SIMPLE',
+        introStyle: 'mosh-prism' as const,
+        outroEnabled: true,
+        outroCta: 'LIKE, SHARE & SUBSCRIBE',
+      },
+    };
+    const segs: SpeechSegment[] = [
+      { id: 's0', kind: 'video', clipIndex: 0, sourceStart: 0, sourceEnd: 10, outputStart: 0, outputEnd: 10, energy: 0.2 },
+    ];
+    const timeline = buildStructuredTimeline(segs, null, settings);
+    expect(timeline[0].kind).toBe('intro');
+    expect(timeline[timeline.length - 1].kind).toBe('outro');
+    const outro = timeline[timeline.length - 1];
+    expect(outro.outputEnd - outro.outputStart).toBeCloseTo(3.0, 1);
+  });
 });
