@@ -1,9 +1,151 @@
 @import "tailwindcss";
 
+@theme {
+  /* AutoCut Studio Color Palette */
+  --color-primary: #FFC174;
+  --color-on-primary: #472A00;
+  --color-primary-container: #F59E0B;
+  --color-on-primary-container: #2A1700;
+
+  --color-secondary: #4FDBC8;
+  --color-on-secondary: #003731;
+  --color-secondary-container: #04B4A2;
+  --color-on-secondary-container: #00201C;
+
+  --color-tertiary: #8FD5FF;
+  --color-on-tertiary: #00344A;
+
+  --color-error: #FFB4AB;
+  --color-on-error: #690005;
+  --color-error-container: #93000A;
+  --color-on-error-container: #FFDAD6;
+
+  --color-background: #131316;
+  --color-on-background: #E4E1E6;
+  --color-surface: #131316;
+  --color-surface-dim: #0E0E11;
+  --color-surface-bright: #39393C;
+  --color-surface-container-lowest: #0E0E11;
+  --color-surface-container-low: #1B1B1E;
+  --color-surface-container: #1F1F22;
+  --color-surface-container-high: #2A2A2D;
+  --color-surface-container-highest: #353438;
+  --color-on-surface: #E4E1E6;
+  --color-on-surface-variant: #ACAAAE;
+  --color-outline: #78767A;
+  --color-outline-variant: #303033;
+  --color-inverse-surface: #E4E1E6;
+  --color-inverse-on-surface: #1B1B1E;
+
+  /* Border Radii */
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-full: 9999px;
+
+  /* Typography Families */
+  --font-display: "Outfit", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-headline: "Outfit", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-title: "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-body: "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-label: "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Typography Scale */
+  --text-display-lg: 48px;
+  --text-display-lg--line-height: 54px;
+  --text-display-lg--letter-spacing: -1px;
+  --text-display-lg--font-weight: 700;
+
+  --text-display-lg-mobile: 32px;
+  --text-display-lg-mobile--line-height: 38px;
+  --text-display-lg-mobile--letter-spacing: -0.5px;
+  --text-display-lg-mobile--font-weight: 700;
+
+  --text-headline-lg: 28px;
+  --text-headline-lg--line-height: 34px;
+  --text-headline-lg--letter-spacing: -0.5px;
+  --text-headline-lg--font-weight: 600;
+
+  --text-headline-sm: 20px;
+  --text-headline-sm--line-height: 26px;
+  --text-headline-sm--letter-spacing: -0.25px;
+  --text-headline-sm--font-weight: 600;
+
+  --text-title-md: 16px;
+  --text-title-md--line-height: 22px;
+  --text-title-md--letter-spacing: 0px;
+  --text-title-md--font-weight: 600;
+
+  --text-body-lg: 16px;
+  --text-body-lg--line-height: 24px;
+  --text-body-lg--letter-spacing: 0px;
+  --text-body-lg--font-weight: 400;
+
+  --text-body-md: 14px;
+  --text-body-md--line-height: 20px;
+  --text-body-md--letter-spacing: 0px;
+  --text-body-md--font-weight: 400;
+
+  --text-label-lg: 14px;
+  --text-label-lg--line-height: 20px;
+  --text-label-lg--letter-spacing: 0px;
+  --text-label-lg--font-weight: 500;
+
+  --text-label-md: 12px;
+  --text-label-md--line-height: 16px;
+  --text-label-md--letter-spacing: 0.2px;
+  --text-label-md--font-weight: 500;
+
+  --text-label-sm: 12px;
+  --text-label-sm--line-height: 14px;
+  --text-label-sm--letter-spacing: 0.6px;
+  --text-label-sm--font-weight: 600;
+
+  --text-mono-md: 13px;
+  --text-mono-md--line-height: 18px;
+  --text-mono-md--letter-spacing: 0px;
+  --text-mono-md--font-weight: 500;
+
+  --text-mono-sm: 12px;
+  --text-mono-sm--line-height: 16px;
+  --text-mono-sm--letter-spacing: 0.2px;
+  --text-mono-sm--font-weight: 500;
+
+  /* Motion Tokens */
+  --ease-state-change: ease-out;
+  --ease-panel-switch: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@utility duration-state-change {
+  transition-duration: 120ms;
+}
+
+@utility duration-panel-switch {
+  transition-duration: 180ms;
+}
+
 @layer base {
   body {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--font-body);
+    background-color: var(--color-surface);
+    color: var(--color-on-surface);
   }
+}
+
+.material-symbols-outlined,
+.material-symbols-rounded,
+.material-symbols-sharp,
+.material-icons {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
 }
 
 /* Custom subtle scrollbars */

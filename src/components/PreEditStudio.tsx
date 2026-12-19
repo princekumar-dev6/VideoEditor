@@ -1,29 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import {
-  Scissors,
-  Trash2,
-  RotateCcw,
-  Plus,
-  Play,
-  Pause,
-  Music,
-  Mic,
-  Tv,
-  Captions,
-  SplitSquareHorizontal,
-  Sparkles,
-  Palette,
-  ArrowUp,
-  ArrowDown,
-  BookOpen,
-  ImagePlus,
-  BookmarkCheck,
-  Monitor,
-  Download,
-  Upload,
-  FileAudio,
-  Loader2,
-} from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import type {
   AspectRatioOption,
   ChannelBranding,
@@ -56,6 +32,8 @@ export interface StagedClip {
   metadata: VideoMetadata;
 }
 
+type InspectorTab = 'audio' | 'brand' | 'captions';
+
 interface PreEditStudioProps {
   stagedClips: StagedClip[];
   ranges: TrimmedClipRange[];
@@ -71,6 +49,8 @@ interface PreEditStudioProps {
   channelBranding: ChannelBranding;
   screenStudio: ScreenStudioSettings;
   customAudioFile: File | null;
+  errorMessage?: string | null;
+  onBackToUpload: () => void;
   onChangeCustomAudioFile: (file: File | null) => void;
   onChangeRanges: (ranges: TrimmedClipRange[]) => void;
   onChangeCustomChapters: (chapters: CustomChapter[]) => void;
@@ -142,6 +122,8 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
   channelBranding,
   screenStudio,
   customAudioFile,
+  errorMessage,
+  onBackToUpload,
   onChangeCustomAudioFile,
   onChangeRanges,
   onChangeCustomChapters,
@@ -162,6 +144,8 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const customAudioInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [activeTab, setActiveTab] = useState<InspectorTab>('audio');
   const [isExtractingWav, setIsExtractingWav] = useState(false);
   const [scrubberHover, setScrubberHover] = useState<{
     percent: number;
@@ -233,7 +217,10 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
       v.pause();
       setIsPlaying(false);
     } else {
-      if (v.currentTime < activeRange.startSec || v.currentTime >= activeRange.endSec - 0.05) {
+      if (
+        v.currentTime < activeRange.startSec ||
+        v.currentTime >= activeRange.endSec - 0.05
+      ) {
         v.currentTime = activeRange.startSec;
       }
       v.play().catch(() => {});
@@ -259,8 +246,14 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
     let offset = 0;
     for (const r of keptRanges) {
       const dur = Math.max(0, r.endSec - r.startSec);
-      if (clamped <= offset + dur + 0.01 || r === keptRanges[keptRanges.length - 1]) {
-        const localTime = Math.min(r.endSec, r.startSec + Math.max(0, clamped - offset));
+      if (
+        clamped <= offset + dur + 0.01 ||
+        r === keptRanges[keptRanges.length - 1]
+      ) {
+        const localTime = Math.min(
+          r.endSec,
+          r.startSec + Math.max(0, clamped - offset)
+        );
         setSelectedRangeId(r.id);
         setPlayheadSec(localTime);
         if (videoRef.current) {
@@ -273,7 +266,10 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
   };
 
   const syncChapterTime = (sec: number, alsoSeekVideo = false) => {
-    const clamped = Math.max(0, Math.min(totalKeptSec, Math.round(sec * 10) / 10));
+    const clamped = Math.max(
+      0,
+      Math.min(totalKeptSec, Math.round(sec * 10) / 10)
+    );
     setChapterTimeSec(clamped);
     setChapterTimeText(formatTime(clamped));
     if (alsoSeekVideo) {
@@ -290,7 +286,8 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
       let offset = 0;
       for (const r of keptRanges) {
         if (r.id === activeRange.id) {
-          const combined = Math.round((offset + Math.max(0, val - r.startSec)) * 10) / 10;
+          const combined =
+            Math.round((offset + Math.max(0, val - r.startSec)) * 10) / 10;
           setChapterTimeSec(combined);
           setChapterTimeText(formatTime(combined));
           break;
@@ -370,7 +367,9 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
     if (keptRanges.length === 0 || isExtractingWav) return;
     setIsExtractingWav(true);
     try {
-      const neededIndices = Array.from(new Set(keptRanges.map((r) => r.clipIndex)));
+      const neededIndices = Array.from(
+        new Set(keptRanges.map((r) => r.clipIndex))
+      );
       const extractedByClip = new Map<
         number,
         { monoPcm: Float32Array; sampleRate: number }
@@ -390,7 +389,10 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
         const ext = extractedByClip.get(r.clipIndex);
         if (!ext) continue;
         const s0 = Math.max(0, Math.floor(r.startSec * ext.sampleRate));
-        const s1 = Math.min(ext.monoPcm.length, Math.floor(r.endSec * ext.sampleRate));
+        const s1 = Math.min(
+          ext.monoPcm.length,
+          Math.floor(r.endSec * ext.sampleRate)
+        );
         const sl = ext.monoPcm.subarray(s0, Math.max(s0, s1));
         slices.push(sl);
         totalSamples += sl.length;
@@ -427,914 +429,1293 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
     playheadSec > activeRange.startSec + 0.5 &&
     playheadSec < activeRange.endSec - 0.5;
 
+  const activeRangeDur = activeRange
+    ? Math.max(0.01, activeRange.endSec - activeRange.startSec)
+    : 1;
+  const playheadPercent = activeRange
+    ? Math.max(
+        0,
+        Math.min(100, ((playheadSec - activeRange.startSec) / activeRangeDur) * 100)
+      )
+    : 0;
+
   return (
-    <div className="w-full max-w-5xl mx-auto flex flex-col gap-5">
-      {/* Top Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-violet-400">
-            Step 2 of 2 • Pre-Edit Studio
-          </span>
-          <h2 className="text-xl sm:text-2xl font-bold text-white">
-            Trim Unwanted Parts &amp; Pick Your Style
-          </h2>
-        </div>
-
-        <button
-          type="button"
-          disabled={keptRanges.length === 0}
-          onClick={onStartAutoEdit}
-          className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 disabled:opacity-40 text-white shadow-lg shadow-violet-950/50 transition-all"
-        >
-          <Sparkles className="w-4 h-4" />
-          Start AI Auto-Edit ({formatTime(totalKeptSec)})
-        </button>
-      </div>
-
-      {/* Interactive Scrubber + Split & Remove Unwanted Parts */}
-      <div className="p-5 rounded-2xl bg-zinc-900/75 border border-zinc-800 flex flex-col gap-4">
-        <div className="relative w-full bg-black rounded-xl overflow-hidden flex justify-center border border-zinc-800">
-          {activeClip && (
-            <video
-              ref={videoRef}
-              key={activeClip.url}
-              src={activeClip.url}
-              playsInline
-              onTimeUpdate={() => {
-                const v = videoRef.current;
-                if (!v || !activeRange) return;
-                setPlayheadSec(v.currentTime);
-                if (v.currentTime >= activeRange.endSec) {
-                  v.pause();
-                  setIsPlaying(false);
-                }
-              }}
-              onClick={handleTogglePlay}
-              className="max-h-[42vh] w-auto object-contain cursor-pointer"
-            />
-          )}
-        </div>
-
-        {/* Scrubber + Split Here Controls */}
-        {activeRange && (
-          <div className="flex flex-col gap-2.5">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handleTogglePlay}
-                className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white"
-                title={isPlaying ? 'Pause' : 'Play selected part'}
+    <div className="w-full min-h-screen flex flex-col bg-surface">
+      {/* Sticky Studio Task Header */}
+      <header className="sticky top-0 z-20 w-full border-b border-outline-variant bg-surface-container-low">
+        <div className="max-w-[1360px] mx-auto px-6 py-4 flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={onBackToUpload}
+              aria-label="Back to video upload"
+              title="Back to video upload"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-sm bg-surface-container-high text-on-surface border border-outline-variant hover:bg-surface-container-highest transition-colors duration-state-change ease-state-change"
+            >
+              <span
+                className="material-symbols-outlined text-[18px]"
+                aria-hidden="true"
               >
-                {isPlaying ? (
-                  <Pause className="w-4 h-4" />
-                ) : (
-                  <Play className="w-4 h-4 fill-current" />
-                )}
-              </button>
-
-              <div
-                className="relative flex-1 flex items-center py-1"
-                onMouseMove={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const ratio = Math.max(
-                    0,
-                    Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
-                  );
-                  const t =
-                    activeRange.startSec +
-                    ratio * Math.max(0, activeRange.endSec - activeRange.startSec);
-                  setScrubberHover({ percent: ratio * 100, timeSec: t });
-                }}
-                onMouseLeave={() => setScrubberHover(null)}
-              >
-                {scrubberHover && (
-                  <div
-                    className="absolute -top-8 -translate-x-1/2 px-2 py-0.5 rounded-md bg-zinc-950 border border-zinc-700 font-mono text-[11px] font-bold text-violet-300 shadow-lg pointer-events-none z-20"
-                    style={{
-                      left: `${Math.max(4, Math.min(96, scrubberHover.percent))}%`,
-                    }}
-                  >
-                    {formatTime(scrubberHover.timeSec)}
-                  </div>
-                )}
-                <input
-                  type="range"
-                  min={activeRange.startSec}
-                  max={activeRange.endSec}
-                  step={0.05}
-                  value={Math.max(
-                    activeRange.startSec,
-                    Math.min(activeRange.endSec, playheadSec)
-                  )}
-                  onChange={(e) => handleScrub(parseFloat(e.target.value))}
-                  className="w-full accent-violet-500 cursor-pointer"
-                />
-              </div>
-
-              <span className="font-mono text-xs text-zinc-300 shrink-0">
-                {formatTime(playheadSec)} / {formatTime(activeRange.endSec)}
+                arrow_back
               </span>
+            </button>
 
-              <button
-                type="button"
-                disabled={!canSplit}
-                onClick={handleSplitAtPlayhead}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-all shrink-0 ${
-                  canSplit
-                    ? 'bg-violet-600 hover:bg-violet-500 border-violet-400 text-white'
-                    : 'bg-zinc-950 border-zinc-800 text-zinc-500 cursor-not-allowed'
-                }`}
-                title="Scrub to any timestamp and click Split to cut out unwanted sections"
-              >
-                <Scissors className="w-3.5 h-3.5" />
-                Split Here
-              </button>
-            </div>
-
-            {/* Split Parts & Multi-Clip Merge Strip */}
-            <div className="pt-2 border-t border-zinc-800/80 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  Video Parts ({keptRanges.length} kept •{' '}
-                  {ranges.length - keptRanges.length} removed)
-                </span>
-                <div>
-                  <input
-                    ref={addInputRef}
-                    type="file"
-                    multiple
-                    accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.mkv"
-                    onChange={(e) => {
-                      if (e.target.files?.length) {
-                        onAddMoreFiles(Array.from(e.target.files));
-                        e.target.value = '';
-                      }
-                    }}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => addInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add Video to Merge
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-40 overflow-y-auto">
-                {ranges.map((r, idx) => {
-                  const isSelected = r.id === activeRange.id;
-                  const dur = Math.max(0, r.endSec - r.startSec);
-                  return (
-                    <div
-                      key={r.id}
-                      onClick={() => handleSelectRange(r)}
-                      className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 cursor-pointer transition-all ${
-                        r.excluded
-                          ? 'bg-zinc-950/40 border-zinc-800/60 text-zinc-500 opacity-60'
-                          : isSelected
-                            ? 'bg-violet-600/15 border-violet-500 text-zinc-100'
-                            : 'bg-zinc-950/80 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p
-                          className={`font-semibold truncate ${
-                            r.excluded ? 'line-through' : ''
-                          }`}
-                        >
-                          Part {idx + 1}: {formatTime(r.startSec)}–
-                          {formatTime(r.endSec)}
-                        </p>
-                        <p className="text-[11px] text-zinc-500 truncate">
-                          {r.fileName} ({formatTime(dur)})
-                        </p>
-                      </div>
-
-                      <div
-                        className="flex items-center gap-1 shrink-0"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleMoveRange(idx, -1)}
-                          disabled={idx === 0}
-                          className="p-1 rounded hover:bg-zinc-800 disabled:opacity-25"
-                          title="Move earlier"
-                        >
-                          <ArrowUp className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveRange(idx, 1)}
-                          disabled={idx === ranges.length - 1}
-                          className="p-1 rounded hover:bg-zinc-800 disabled:opacity-25"
-                          title="Move later"
-                        >
-                          <ArrowDown className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleExclude(r.id)}
-                          className={`p-1 rounded transition-colors ${
-                            r.excluded
-                              ? 'hover:bg-emerald-500/20 text-emerald-400'
-                              : 'hover:bg-rose-500/20 text-rose-400'
-                          }`}
-                          title={r.excluded ? 'Restore part' : 'Remove unwanted part'}
-                        >
-                          {r.excluded ? (
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          ) : (
-                            <Trash2 className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+            <div className="flex flex-col gap-1">
+              <span className="font-label text-label-sm uppercase text-primary">
+                Step 2 of 2 • Pre-Edit Studio
+              </span>
+              <h1 className="font-headline text-headline-sm text-on-surface">
+                Trim Unwanted Parts &amp; Pick Your Style
+              </h1>
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Custom Chapters on Timeline (Optional -> Falls back to Auto Chapters) */}
-      <div className="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-amber-400" />
-            <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-              Chapters Timeline (Optional)
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => onChangeAutoChaptersEnabled(!autoChaptersEnabled)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-all ${
-              autoChaptersEnabled
-                ? 'bg-amber-500/15 border-amber-400/60 text-amber-200'
-                : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-            }`}
-          >
-            <SplitSquareHorizontal className="w-3.5 h-3.5" />
-            Auto-Create Chapters if Empty: {autoChaptersEnabled ? 'ON' : 'OFF'}
-          </button>
-        </div>
-
-        <form onSubmit={handleAddChapter} className="flex flex-col gap-3">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="flex items-center gap-1.5 shrink-0">
-              <input
-                type="text"
-                aria-label="Chapter timestamp (MM:SS)"
-                value={chapterTimeText}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  setChapterTimeText(raw);
-                  const parsed = parseTimestampInput(raw);
-                  if (parsed !== null) {
-                    setChapterTimeSec(Math.max(0, Math.min(totalKeptSec, parsed)));
-                  }
-                }}
-                onBlur={() => {
-                  const parsed = parseTimestampInput(chapterTimeText);
-                  if (parsed !== null) {
-                    syncChapterTime(parsed, true);
-                  } else {
-                    setChapterTimeText(formatTime(chapterTimeSec));
-                  }
-                }}
-                placeholder="0:00"
-                title="Type timestamp as MM:SS (e.g. 1:30) or drag the slider below"
-                className="w-20 px-3 py-2 rounded-xl bg-zinc-950 border border-amber-500/40 focus:border-amber-400 font-mono text-sm text-amber-200 text-center outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => syncChapterTime(currentCombinedSec, false)}
-                className="px-2.5 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 shrink-0 transition-colors"
-                title="Copy current video playhead timestamp"
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-1 px-4 py-1.5 rounded-sm bg-surface-container-lowest border border-outline-variant">
+              <span
+                className="material-symbols-outlined text-[16px] text-secondary"
+                aria-hidden="true"
               >
-                Use {formatTime(currentCombinedSec)}
-              </button>
+                schedule
+              </span>
+              <span className="font-mono text-mono-md text-on-surface tabular-nums">
+                {formatTime(totalKeptSec)} kept
+              </span>
             </div>
-
-            <input
-              type="text"
-              value={chapterTitleInput}
-              onChange={(e) => setChapterTitleInput(e.target.value)}
-              placeholder='Chapter title (e.g. "Build Production-Grade Apps with AI")'
-              className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-amber-400 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none"
-            />
 
             <button
-              type="submit"
-              disabled={!chapterTitleInput.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 disabled:opacity-40 transition-colors shrink-0"
+              type="button"
+              disabled={keptRanges.length === 0}
+              onClick={onStartAutoEdit}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-sm bg-primary-container text-on-primary-container font-label hover:bg-primary disabled:opacity-40 transition-colors duration-state-change ease-state-change focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
             >
-              <Plus className="w-3.5 h-3.5" />
-              Add at {formatTime(chapterTimeSec)}
+              <span
+                className="material-symbols-outlined text-[18px]"
+                aria-hidden="true"
+              >
+                auto_awesome
+              </span>
+              <span className="text-label-lg font-semibold">
+                Start AI Auto-Edit ({formatTime(totalKeptSec)})
+              </span>
             </button>
           </div>
+        </div>
+      </header>
 
-          {/* Dedicated Chapter Timestamp Slider */}
-          <div className="flex items-center gap-3 px-1">
-            <span className="text-[11px] text-zinc-400 shrink-0">
-              Pick Chapter Time:
+      {/* Error Alert Banner */}
+      {errorMessage && (
+        <div className="w-full max-w-[1360px] mx-auto px-6 pt-4">
+          <div
+            role="alert"
+            className="px-4 py-3 rounded-sm bg-error-container/35 border border-error/40 text-error text-body-md flex items-center gap-2"
+          >
+            <span
+              className="material-symbols-outlined text-[18px] shrink-0"
+              aria-hidden="true"
+            >
+              error
             </span>
-            <input
-              type="range"
-              aria-label="Pick chapter timestamp"
-              min={0}
-              max={Math.max(0.1, totalKeptSec)}
-              step={0.5}
-              value={Math.min(totalKeptSec, chapterTimeSec)}
-              onChange={(e) => syncChapterTime(parseFloat(e.target.value), true)}
-              className="flex-1 accent-amber-400 cursor-pointer"
-            />
-            <span className="font-mono text-xs text-amber-300 shrink-0">
-              {formatTime(chapterTimeSec)} / {formatTime(totalKeptSec)}
-            </span>
-          </div>
-        </form>
-
-        {customChapters.length > 0 ? (
-          <div className="flex flex-wrap gap-2">
-            {customChapters.map((ch, idx) => (
-              <div
-                key={ch.id}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-zinc-950 border border-amber-500/30 text-xs text-zinc-200"
-              >
-                <button
-                  type="button"
-                  onClick={() => syncChapterTime(ch.timeSec, true)}
-                  className="font-mono text-amber-300 hover:underline"
-                  title="Jump video preview to this chapter"
-                >
-                  Part {idx + 1} ({formatTime(ch.timeSec)})
-                </button>
-                <span className="font-medium">{ch.title}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeCustomChapters(
-                      customChapters.filter((c) => c.id !== ch.id)
-                    )
-                  }
-                  className="text-zinc-500 hover:text-rose-400"
-                  title="Remove chapter"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-xs text-zinc-500">
-            Type a timestamp (e.g. <code>1:30</code>) or drag the amber slider
-            to place custom chapters, or leave empty to auto-create chapters.
-          </p>
-        )}
-      </div>
-
-      {/* Audio, Voice, Intro & Captions Studio Settings Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Left: Background Music & Studio Voice Profile */}
-        <div className="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-col gap-4">
-          <div>
-            <label className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
-              <Music className="w-3.5 h-3.5 text-fuchsia-400" />
-              Background Music (Auto-Ducked Under Voice)
-            </label>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {AUDIO_LIBRARY_TRACKS.map((track) => {
-                const active = musicMood === track.id;
-                return (
-                  <button
-                    key={track.id}
-                    type="button"
-                    title={track.vibeHint}
-                    onClick={() => onChangeMusicMood(track.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                      active
-                        ? 'bg-fuchsia-600/20 border-fuchsia-500 text-fuchsia-200'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {track.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <label className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
-              <Mic className="w-3.5 h-3.5 text-emerald-400" />
-              Voice Enhancement (Movie / Podcast Quality)
-            </label>
-            <div className="mt-2 grid grid-cols-1 gap-1.5">
-              {VOICE_PROFILES.map((vp) => {
-                const active = voiceProfile === vp.id;
-                return (
-                  <button
-                    key={vp.id}
-                    type="button"
-                    onClick={() => onChangeVoiceProfile(vp.id)}
-                    className={`px-3 py-2 rounded-xl text-left border transition-all ${
-                      active
-                        ? 'bg-emerald-500/15 border-emerald-400/70 text-emerald-100'
-                        : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <p className="text-xs font-semibold">{vp.label}</p>
-                    <p className="text-[11px] text-zinc-500">{vp.hint}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          {/* External Audio Separation: Download .WAV -> Clean Externally -> Re-Upload */}
-          <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
-                <FileAudio className="w-3.5 h-3.5 text-emerald-400" />
-                Separated Audio (External Clean)
-              </label>
-              <span className="text-[10px] text-zinc-500">
-                Adobe Podcast / Audacity ready
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isExtractingWav || keptRanges.length === 0}
-                onClick={handleDownloadSeparatedWav}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 disabled:opacity-40 transition-colors"
-              >
-                {isExtractingWav ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                ) : (
-                  <Download className="w-3.5 h-3.5 text-emerald-400" />
-                )}
-                {isExtractingWav ? 'Extracting WAV...' : 'Download Audio (.wav)'}
-              </button>
-
-              <input
-                ref={customAudioInputRef}
-                type="file"
-                accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac"
-                onChange={(e) => {
-                  const f = e.target.files?.[0] ?? null;
-                  if (f) onChangeCustomAudioFile(f);
-                  e.target.value = '';
-                }}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => customAudioInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-200 transition-colors"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Re-Upload Cleaned Audio
-              </button>
-            </div>
-
-            {customAudioFile && (
-              <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
-                <span className="text-emerald-200 truncate">
-                  Using clean audio:{' '}
-                  <strong className="font-semibold">
-                    {customAudioFile.name}
-                  </strong>{' '}
-                  (RNNoise bypassed)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onChangeCustomAudioFile(null)}
-                  className="text-emerald-300 hover:text-rose-400 shrink-0"
-                  title="Revert to original video audio"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Screen Studio Mode (Ideal for Screen Recordings) */}
-          <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
-                <Monitor className="w-3.5 h-3.5 text-sky-400" />
-                Screen Studio Mode
-              </label>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeScreenStudio({
-                      ...screenStudio,
-                      enabled: !screenStudio.enabled,
-                    })
-                  }
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                    screenStudio.enabled
-                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                  }`}
-                >
-                  {screenStudio.enabled ? 'ON' : 'OFF'}
-                </button>
-                {screenStudio.enabled && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeScreenStudio({
-                        ...screenStudio,
-                        windowChrome: !screenStudio.windowChrome,
-                      })
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
-                      screenStudio.windowChrome
-                        ? 'bg-violet-600/20 border-violet-500 text-violet-200'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                    }`}
-                  >
-                    macOS Bar: {screenStudio.windowChrome ? 'ON' : 'OFF'}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {screenStudio.enabled && (
-              <div className="flex flex-wrap items-center gap-2">
-                {WALLPAPER_PRESETS.map((wp) => {
-                  const active = screenStudio.wallpaper === wp.id;
-                  return (
-                    <button
-                      key={wp.id}
-                      type="button"
-                      onClick={() =>
-                        onChangeScreenStudio({
-                          ...screenStudio,
-                          wallpaper: wp.id,
-                        })
-                      }
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all ${
-                        active
-                          ? 'border-white text-white bg-zinc-800'
-                          : 'border-zinc-800 text-zinc-400 bg-zinc-950 hover:text-zinc-200'
-                      }`}
-                    >
-                      <span
-                        className="w-3.5 h-3.5 rounded-full border border-white/20 shrink-0"
-                        style={{ background: wp.previewCss }}
-                      />
-                      {wp.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            <span>{errorMessage}</span>
           </div>
         </div>
+      )}
 
-        {/* Right: Saved Brand Kit (Logo, Colors, Intro, Outro), Captions & Visual Style */}
-        <div className="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-col gap-4">
-          {/* Saved Brand Kit */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <label className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
-                <Tv className="w-3.5 h-3.5 text-violet-400" />
-                Saved Brand Kit (Intro + Outro)
-              </label>
-              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
-                <BookmarkCheck className="w-3 h-3" />
-                Auto-Saved
-              </span>
+      {/* Main Split-Workspace Grid */}
+      <main className="flex-1 w-full max-w-[1360px] mx-auto px-6 py-6 grid grid-cols-1 lg:grid-cols-[1fr_420px] gap-6 items-start">
+        {/* Left Column: Video Monitor, Timeline Parts & Chapters */}
+        <div className="flex flex-col gap-6 min-w-0">
+          {/* Video Preview Monitor & Scrubber */}
+          <section
+            aria-label="Video preview player"
+            className="bg-surface-container-lowest border border-outline-variant rounded-md overflow-hidden"
+          >
+            <div className="relative aspect-video w-full bg-surface-dim overflow-hidden flex items-center justify-center">
+              {activeClip && (
+                <video
+                  ref={videoRef}
+                  key={activeClip.url}
+                  src={activeClip.url}
+                  playsInline
+                  onTimeUpdate={() => {
+                    const v = videoRef.current;
+                    if (!v || !activeRange) return;
+                    setPlayheadSec(v.currentTime);
+                    if (v.currentTime >= activeRange.endSec) {
+                      v.pause();
+                      setIsPlaying(false);
+                    }
+                  }}
+                  onClick={handleTogglePlay}
+                  className="w-full h-full object-contain cursor-pointer"
+                />
+              )}
+
+              {activeClip && (
+                <div className="absolute top-4 left-4 inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-surface-container-lowest/90 border border-outline-variant pointer-events-none">
+                  <span
+                    className="material-symbols-outlined text-[14px] text-primary"
+                    aria-hidden="true"
+                  >
+                    videocam
+                  </span>
+                  <span className="font-mono text-mono-sm text-on-surface tabular-nums">
+                    {activeClip.metadata.width}×{activeClip.metadata.height}
+                  </span>
+                </div>
+              )}
             </div>
 
-            {/* Live Looping Intro & Outro Animation Preview */}
-            <BrandIntroPreview branding={channelBranding} />
+            {/* Transport & Scrubber Bar */}
+            {activeRange && (
+              <div className="bg-surface-container-low border-t border-outline-variant px-4 py-2 flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+                  title={isPlaying ? 'Pause' : 'Play selected part'}
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-sm bg-surface-container-high text-on-surface border border-outline-variant hover:bg-surface-container-highest transition-colors duration-state-change ease-state-change shrink-0"
+                >
+                  <span
+                    className="material-symbols-outlined text-[18px]"
+                    aria-hidden="true"
+                  >
+                    {isPlaying ? 'pause' : 'play_arrow'}
+                  </span>
+                </button>
 
-            {/* Logo Upload + Brand Color Swatches */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
+                {/* Timeline Scrubber with Exact Hover Timestamp Tooltip */}
+                <div className="flex-1 flex items-center gap-3 min-w-0">
+                  <div
+                    className="relative flex-1 h-5 flex items-center cursor-pointer group"
+                    onMouseMove={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = Math.max(
+                        0,
+                        Math.min(
+                          1,
+                          (e.clientX - rect.left) / Math.max(1, rect.width)
+                        )
+                      );
+                      const t =
+                        activeRange.startSec +
+                        ratio *
+                          Math.max(0, activeRange.endSec - activeRange.startSec);
+                      setScrubberHover({ percent: ratio * 100, timeSec: t });
+                    }}
+                    onMouseLeave={() => setScrubberHover(null)}
+                  >
+                    {scrubberHover && (
+                      <div
+                        className="absolute -top-8 -translate-x-1/2 px-2 py-0.5 rounded-sm bg-surface-container-lowest border border-outline font-mono text-mono-sm text-primary tabular-nums shadow-lg pointer-events-none z-20"
+                        style={{
+                          left: `${Math.max(4, Math.min(96, scrubberHover.percent))}%`,
+                        }}
+                      >
+                        {formatTime(scrubberHover.timeSec)}
+                      </div>
+                    )}
+
+                    {/* Custom Amber Track */}
+                    <div className="relative w-full h-2 rounded-full bg-surface-container-highest overflow-hidden pointer-events-none">
+                      <div
+                        className="h-full bg-primary-container rounded-full"
+                        style={{ width: `${playheadPercent}%` }}
+                      />
+                      {scrubberHover && (
+                        <div
+                          className="absolute top-0 bottom-0 w-0.5 bg-on-surface/80"
+                          style={{ left: `${scrubberHover.percent}%` }}
+                        />
+                      )}
+                    </div>
+
+                    {/* Accessible Native Range Overlay */}
+                    <input
+                      type="range"
+                      aria-label="Scrub video timeline"
+                      min={activeRange.startSec}
+                      max={activeRange.endSec}
+                      step={0.05}
+                      value={Math.max(
+                        activeRange.startSec,
+                        Math.min(activeRange.endSec, playheadSec)
+                      )}
+                      onChange={(e) => handleScrub(parseFloat(e.target.value))}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    />
+                  </div>
+
+                  <span className="font-mono text-mono-md text-on-surface-variant tabular-nums shrink-0">
+                    {formatTime(playheadSec)} / {formatTime(activeRange.endSec)}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!canSplit}
+                  onClick={handleSplitAtPlayhead}
+                  title="Scrub to any timestamp and click Split to cut out unwanted sections"
+                  className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-sm font-label border transition-colors duration-state-change ease-state-change shrink-0 ${
+                    canSplit
+                      ? 'bg-surface-container-high text-on-surface border-primary hover:bg-surface-container-highest'
+                      : 'bg-surface-container-high text-on-surface border-outline-variant opacity-60 cursor-not-allowed'
+                  }`}
+                >
+                  <span
+                    className="material-symbols-outlined text-[16px] text-primary"
+                    aria-hidden="true"
+                  >
+                    content_cut
+                  </span>
+                  <span className="text-label-md">Split Here</span>
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Video Parts Strip */}
+          <section
+            aria-label="Video parts"
+            className="bg-surface-container-low border border-outline-variant rounded-md p-4 flex flex-col gap-4"
+          >
+            <div className="flex items-center justify-between gap-4 flex-wrap">
               <div className="flex items-center gap-2">
+                <span className="font-label text-label-sm uppercase text-on-surface-variant">
+                  Video Parts ({keptRanges.length} Kept •{' '}
+                  {ranges.length - keptRanges.length} Removed)
+                </span>
+              </div>
+
+              <div>
                 <input
-                  ref={logoInputRef}
+                  ref={addInputRef}
                   type="file"
-                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    try {
-                      const dataUrl = await resizeLogoFileToDataUrl(f);
-                      onChangeChannelBranding({
-                        ...channelBranding,
-                        logoDataUrl: dataUrl,
-                      });
-                    } catch {
-                      // ignore invalid image
+                  multiple
+                  accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.mkv"
+                  onChange={(e) => {
+                    if (e.target.files?.length) {
+                      onAddMoreFiles(Array.from(e.target.files));
+                      e.target.value = '';
                     }
-                    e.target.value = '';
                   }}
                   className="hidden"
                 />
-                {channelBranding.logoDataUrl ? (
-                  <div className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800">
-                    <img
-                      src={channelBranding.logoDataUrl}
-                      alt="Brand logo"
-                      className="w-6 h-6 object-contain rounded"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => logoInputRef.current?.click()}
-                      className="text-[11px] text-violet-300 hover:text-violet-200"
-                    >
-                      Change
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onChangeChannelBranding({
-                          ...channelBranding,
-                          logoDataUrl: '',
-                        })
-                      }
-                      className="text-zinc-500 hover:text-rose-400"
-                      title="Remove logo"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => logoInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition-colors"
-                  >
-                    <ImagePlus className="w-3.5 h-3.5 text-fuchsia-400" />
-                    Upload Logo PNG
-                  </button>
-                )}
-              </div>
-
-              {/* Color Palette Swatches */}
-              <div className="flex items-center gap-1.5">
-                {BRAND_COLOR_PALETTES.map((pal) => {
-                  const active = channelBranding.primaryColor === pal.primary;
-                  return (
-                    <button
-                      key={pal.id}
-                      type="button"
-                      title={pal.label}
-                      onClick={() =>
-                        onChangeChannelBranding({
-                          ...channelBranding,
-                          primaryColor: pal.primary,
-                          accentColor: pal.accent,
-                        })
-                      }
-                      className={`w-6 h-6 rounded-full border-2 transition-transform ${
-                        active
-                          ? 'border-white scale-110'
-                          : 'border-zinc-700 hover:scale-105'
-                      }`}
-                      style={{
-                        background: `linear-gradient(135deg, ${pal.primary}, ${pal.accent})`,
-                      }}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={channelBranding.channelName}
-                onChange={(e) =>
-                  onChangeChannelBranding({
-                    ...channelBranding,
-                    channelName: e.target.value,
-                  })
-                }
-                placeholder="Channel Name (e.g. MOSH)"
-                className="px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-violet-500 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
-              />
-              <input
-                type="text"
-                value={channelBranding.tagline}
-                onChange={(e) =>
-                  onChangeChannelBranding({
-                    ...channelBranding,
-                    tagline: e.target.value,
-                  })
-                }
-                placeholder="Tagline (optional)"
-                className="px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-violet-500 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {INTRO_ANIMATION_STYLES.map((style) => (
                 <button
-                  key={style.id}
                   type="button"
-                  onClick={() =>
-                    onChangeChannelBranding({
-                      ...channelBranding,
-                      introStyle: style.id,
-                    })
-                  }
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
-                    channelBranding.introStyle === style.id
-                      ? 'bg-violet-600/20 border-violet-500 text-violet-200'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                  }`}
+                  onClick={() => addInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 px-4 py-1.5 rounded-sm bg-surface-container-high text-on-surface border border-outline-variant hover:border-outline transition-colors duration-state-change"
                 >
-                  {style.label}
+                  <span
+                    className="material-symbols-outlined text-[16px] text-primary"
+                    aria-hidden="true"
+                  >
+                    add
+                  </span>
+                  <span className="font-label text-label-md">
+                    Add Video to Merge
+                  </span>
                 </button>
-              ))}
-            </div>
-
-            {/* Animated Outro Card + Corner Watermark Toggles */}
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeChannelBranding({
-                    ...channelBranding,
-                    outroEnabled: !channelBranding.outroEnabled,
-                  })
-                }
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                  channelBranding.outroEnabled
-                    ? 'bg-fuchsia-600/20 border-fuchsia-500 text-fuchsia-200'
-                    : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                }`}
-              >
-                Outro Card: {channelBranding.outroEnabled ? 'ON' : 'OFF'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeChannelBranding({
-                    ...channelBranding,
-                    showWatermark: !channelBranding.showWatermark,
-                  })
-                }
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                  channelBranding.showWatermark
-                    ? 'bg-violet-600/20 border-violet-500 text-violet-200'
-                    : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                }`}
-              >
-                Corner Watermark: {channelBranding.showWatermark ? 'ON' : 'OFF'}
-              </button>
-            </div>
-
-            {channelBranding.outroEnabled && (
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={channelBranding.outroCta ?? ''}
-                  onChange={(e) =>
-                    onChangeChannelBranding({
-                      ...channelBranding,
-                      outroCta: e.target.value,
-                    })
-                  }
-                  placeholder="Outro CTA (LIKE & SUBSCRIBE)"
-                  className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-fuchsia-500 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
-                />
-                <input
-                  type="text"
-                  value={channelBranding.outroHandle ?? ''}
-                  onChange={(e) =>
-                    onChangeChannelBranding({
-                      ...channelBranding,
-                      outroHandle: e.target.value,
-                    })
-                  }
-                  placeholder="@handle or website"
-                  className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-fuchsia-500 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Captions ON/OFF + Language */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => onChangeCaptionsEnabled(!captionsEnabled)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
-                  captionsEnabled
-                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                    : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                }`}
-              >
-                <Captions className="w-3.5 h-3.5" />
-                Captions: {captionsEnabled ? 'ON' : 'OFF'}
-              </button>
-
-              <div className="flex items-center gap-1.5">
-                <Palette className="w-3.5 h-3.5 text-amber-400" />
-                <select
-                  aria-label="Color preset"
-                  value={colorGrade}
-                  onChange={(e) =>
-                    onChangeColorGrade(e.target.value as ColorGradePreset)
-                  }
-                  className="px-2.5 py-1 rounded-lg text-xs bg-zinc-950 border border-zinc-800 text-zinc-200 outline-none"
-                >
-                  {COLOR_GRADE_PRESETS.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      Color: {c.label}
-                    </option>
-                  ))}
-                </select>
               </div>
             </div>
 
-            {captionsEnabled && (
-              <div className="flex flex-wrap gap-1.5">
-                {LANGUAGE_MODES.map((lang) => (
-                  <button
-                    key={lang.id}
-                    type="button"
-                    onClick={() => onChangeLanguageMode(lang.id)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                      languageMode === lang.id
-                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto">
+              {ranges.map((r, idx) => {
+                const isSelected = activeRange && r.id === activeRange.id;
+                const dur = Math.max(0, r.endSec - r.startSec);
+                return (
+                  <div
+                    key={r.id}
+                    onClick={() => handleSelectRange(r)}
+                    className={`flex items-center justify-between gap-4 p-4 rounded-sm border cursor-pointer transition-colors duration-state-change ${
+                      r.excluded
+                        ? 'bg-surface-container-lowest/60 border-outline-variant opacity-55'
+                        : isSelected
+                          ? 'bg-surface-container border-primary'
+                          : 'bg-surface-container border-outline-variant hover:border-outline'
                     }`}
                   >
-                    {lang.label}
+                    <div className="flex flex-col gap-1 min-w-0">
+                      <span
+                        className={`font-mono text-mono-md tabular-nums truncate ${
+                          r.excluded
+                            ? 'line-through text-on-surface-variant'
+                            : isSelected
+                              ? 'text-primary'
+                              : 'text-on-surface'
+                        }`}
+                      >
+                        Part {idx + 1}: {formatTime(r.startSec)}–
+                        {formatTime(r.endSec)}
+                      </span>
+                      <span className="font-label text-label-md text-on-surface-variant truncate">
+                        {r.fileName} ({formatTime(dur)})
+                      </span>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleMoveRange(idx, -1)}
+                        disabled={idx === 0}
+                        aria-label="Move part up"
+                        title="Move earlier"
+                        className="p-1 rounded-sm text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high disabled:opacity-25 transition-colors"
+                      >
+                        <span
+                          className="material-symbols-outlined text-[16px]"
+                          aria-hidden="true"
+                        >
+                          arrow_upward
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMoveRange(idx, 1)}
+                        disabled={idx === ranges.length - 1}
+                        aria-label="Move part down"
+                        title="Move later"
+                        className="p-1 rounded-sm text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high disabled:opacity-25 transition-colors"
+                      >
+                        <span
+                          className="material-symbols-outlined text-[16px]"
+                          aria-hidden="true"
+                        >
+                          arrow_downward
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleExclude(r.id)}
+                        aria-label={r.excluded ? 'Restore part' : 'Remove part'}
+                        title={r.excluded ? 'Restore part' : 'Remove unwanted part'}
+                        className={`p-1 rounded-sm hover:bg-surface-container-high transition-colors ${
+                          r.excluded
+                            ? 'text-secondary hover:text-secondary'
+                            : 'text-on-surface-variant hover:text-error'
+                        }`}
+                      >
+                        <span
+                          className="material-symbols-outlined text-[16px]"
+                          aria-hidden="true"
+                        >
+                          {r.excluded ? 'undo' : 'delete'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Chapters Timeline (Optional) */}
+          <section
+            aria-label="Chapters timeline"
+            className="bg-surface-container-low border border-outline-variant rounded-md p-4 flex flex-col gap-4"
+          >
+            <div className="flex items-center justify-between gap-4 flex-wrap">
+              <div className="flex items-center gap-2">
+                <span
+                  className="material-symbols-outlined text-[18px] text-primary"
+                  aria-hidden="true"
+                >
+                  menu_book
+                </span>
+                <span className="font-label text-label-sm uppercase text-on-surface">
+                  Chapters Timeline (Optional)
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-pressed={autoChaptersEnabled}
+                onClick={() =>
+                  onChangeAutoChaptersEnabled(!autoChaptersEnabled)
+                }
+                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-sm border transition-colors duration-state-change ${
+                  autoChaptersEnabled
+                    ? 'bg-surface-container border-primary text-primary'
+                    : 'bg-surface-container border-outline-variant text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <span
+                  className="material-symbols-outlined text-[14px]"
+                  aria-hidden="true"
+                >
+                  auto_awesome
+                </span>
+                <span className="font-label text-label-md font-semibold">
+                  Auto-Create Chapters if Empty:{' '}
+                  {autoChaptersEnabled ? 'ON' : 'OFF'}
+                </span>
+              </button>
+            </div>
+
+            <form onSubmit={handleAddChapter} className="flex flex-col gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-[96px_auto_1fr_auto] gap-2 items-center">
+                <input
+                  type="text"
+                  value={chapterTimeText}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setChapterTimeText(raw);
+                    const parsed = parseTimestampInput(raw);
+                    if (parsed !== null) {
+                      setChapterTimeSec(
+                        Math.max(0, Math.min(totalKeptSec, parsed))
+                      );
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = parseTimestampInput(chapterTimeText);
+                    if (parsed !== null) {
+                      syncChapterTime(parsed, true);
+                    } else {
+                      setChapterTimeText(formatTime(chapterTimeSec));
+                    }
+                  }}
+                  placeholder="0:00"
+                  aria-label="Chapter timestamp"
+                  title="Type timestamp as MM:SS (e.g. 1:30) or drag the slider below"
+                  className="px-4 py-2 rounded-sm bg-surface-container-lowest border border-outline-variant font-mono text-mono-md text-primary tabular-nums text-center outline-none focus:border-primary"
+                />
+                <button
+                  type="button"
+                  onClick={() => syncChapterTime(currentCombinedSec, false)}
+                  title="Copy current video playhead timestamp"
+                  className="px-4 py-2 rounded-sm bg-surface-container border border-outline-variant text-label-md font-label text-on-surface hover:bg-surface-container-high transition-colors duration-state-change"
+                >
+                  Use {formatTime(currentCombinedSec)}
+                </button>
+                <input
+                  type="text"
+                  value={chapterTitleInput}
+                  onChange={(e) => setChapterTitleInput(e.target.value)}
+                  placeholder='Chapter title (e.g. "Build Production-Grade Apps with AI")'
+                  aria-label="Chapter title"
+                  className="w-full px-4 py-2 rounded-sm bg-surface-container-lowest border border-outline-variant text-body-md text-on-surface placeholder:text-on-surface-variant outline-none focus:border-primary"
+                />
+                <button
+                  type="submit"
+                  disabled={!chapterTitleInput.trim()}
+                  className="inline-flex items-center justify-center gap-1 px-4 py-2 rounded-sm bg-surface-container-high border border-outline-variant text-label-md font-label text-on-surface hover:border-primary disabled:opacity-40 transition-colors duration-state-change"
+                >
+                  <span
+                    className="material-symbols-outlined text-[16px]"
+                    aria-hidden="true"
+                  >
+                    add
+                  </span>
+                  <span>Add at {formatTime(chapterTimeSec)}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-4">
+                  <span className="font-label text-label-md text-on-surface-variant shrink-0">
+                    Pick Chapter Time:
+                  </span>
+                  <div className="relative flex-1 h-5 flex items-center">
+                    <div className="relative w-full h-2 rounded-full bg-surface-container-highest pointer-events-none">
+                      <div
+                        className="h-full bg-primary-container rounded-full"
+                        style={{
+                          width: `${
+                            totalKeptSec > 0
+                              ? Math.min(100, (chapterTimeSec / totalKeptSec) * 100)
+                              : 0
+                          }%`,
+                        }}
+                      />
+                      <div
+                        className="w-3 h-3 rounded-full bg-primary-container border border-on-primary-container absolute top-1/2 -translate-y-1/2 -translate-x-1/2"
+                        style={{
+                          left: `${
+                            totalKeptSec > 0
+                              ? Math.min(100, (chapterTimeSec / totalKeptSec) * 100)
+                              : 0
+                          }%`,
+                        }}
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Pick chapter timestamp"
+                      min={0}
+                      max={Math.max(0.1, totalKeptSec)}
+                      step={0.5}
+                      value={Math.min(totalKeptSec, chapterTimeSec)}
+                      onChange={(e) =>
+                        syncChapterTime(parseFloat(e.target.value), true)
+                      }
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    />
+                  </div>
+                  <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums shrink-0">
+                    {formatTime(chapterTimeSec)} / {formatTime(totalKeptSec)}
+                  </span>
+                </div>
+
+                {customChapters.length > 0 ? (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {customChapters.map((ch, idx) => (
+                      <div
+                        key={ch.id}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-sm bg-surface-container-lowest border border-primary/40 text-label-md text-on-surface"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => syncChapterTime(ch.timeSec, true)}
+                          className="font-mono text-mono-sm text-primary hover:underline tabular-nums"
+                          title="Jump video preview to this chapter"
+                        >
+                          Part {idx + 1} ({formatTime(ch.timeSec)})
+                        </button>
+                        <span className="font-label font-medium">{ch.title}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeCustomChapters(
+                              customChapters.filter((c) => c.id !== ch.id)
+                            )
+                          }
+                          aria-label={`Remove chapter ${ch.title}`}
+                          className="text-on-surface-variant hover:text-error transition-colors"
+                          title="Remove chapter"
+                        >
+                          <span
+                            className="material-symbols-outlined text-[14px]"
+                            aria-hidden="true"
+                          >
+                            delete
+                          </span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="font-label text-label-md text-on-surface-variant">
+                    Type a timestamp (e.g. 1:30) or drag the amber slider to
+                    place custom chapters, or leave empty to auto-create
+                    chapters.
+                  </p>
+                )}
+              </div>
+            </form>
+          </section>
+        </div>
+
+        {/* Right Column: Organized Tabbed Studio Inspector */}
+        <aside
+          aria-label="Studio style inspector"
+          className="bg-surface-container-low border border-outline-variant rounded-md flex flex-col overflow-hidden"
+        >
+          <div className="flex flex-col">
+            {/* 3-Tab Header */}
+            <div
+              role="tablist"
+              aria-label="Studio inspector sections"
+              className="grid grid-cols-3 p-2 gap-1 bg-surface-container-lowest border-b border-outline-variant"
+            >
+              {(
+                [
+                  { id: 'audio', label: 'Audio', icon: 'graphic_eq' },
+                  { id: 'brand', label: 'Brand Kit', icon: 'palette' },
+                  { id: 'captions', label: 'Captions', icon: 'subtitles' },
+                ] as const
+              ).map((tab) => {
+                const isSelected = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    id={`tab-${tab.id}`}
+                    type="button"
+                    aria-selected={isSelected}
+                    aria-controls={`panel-${tab.id}`}
+                    tabIndex={isSelected ? 0 : -1}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`inline-flex items-center justify-center gap-1.5 px-2 py-2 rounded-sm font-label transition-colors duration-state-change ease-state-change ${
+                      isSelected
+                        ? 'bg-surface-container-high text-primary font-semibold'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    <span
+                      className="material-symbols-outlined text-[16px]"
+                      aria-hidden="true"
+                    >
+                      {tab.icon}
+                    </span>
+                    <span className="text-label-md">{tab.label}</span>
                   </button>
-                ))}
+                );
+              })}
+            </div>
+
+            {/* Panel 1: Audio & Voice */}
+            {activeTab === 'audio' && (
+              <div
+                role="tabpanel"
+                id="panel-audio"
+                aria-labelledby="tab-audio"
+                className="p-6 flex flex-col gap-6"
+              >
+                {/* Background Music */}
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="material-symbols-outlined text-[16px] text-primary"
+                      aria-hidden="true"
+                    >
+                      music_note
+                    </span>
+                    <span className="font-label text-label-sm uppercase text-on-surface">
+                      Background Music (Auto-Ducked)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {AUDIO_LIBRARY_TRACKS.map((track) => {
+                      const active = musicMood === track.id;
+                      return (
+                        <button
+                          key={track.id}
+                          type="button"
+                          aria-pressed={active}
+                          title={track.vibeHint}
+                          onClick={() => onChangeMusicMood(track.id)}
+                          className={`px-3.5 py-1.5 rounded-sm border text-label-md font-label transition-colors duration-state-change ${
+                            active
+                              ? 'bg-surface-container-high border-primary text-primary font-semibold'
+                              : 'bg-surface-container border-outline-variant text-on-surface-variant hover:text-on-surface'
+                          }`}
+                        >
+                          {track.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Voice Enhancement */}
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="material-symbols-outlined text-[16px] text-secondary"
+                      aria-hidden="true"
+                    >
+                      mic
+                    </span>
+                    <span className="font-label text-label-sm uppercase text-on-surface">
+                      Voice Enhancement
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    {VOICE_PROFILES.map((vp) => {
+                      const active = voiceProfile === vp.id;
+                      return (
+                        <button
+                          key={vp.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => onChangeVoiceProfile(vp.id)}
+                          className={`text-left p-4 rounded-sm bg-surface-container border flex flex-col gap-1 transition-colors duration-state-change ${
+                            active
+                              ? 'border-secondary'
+                              : 'border-outline-variant hover:border-outline'
+                          }`}
+                        >
+                          <span
+                            className={`font-label text-label-lg text-on-surface ${
+                              active ? 'font-semibold' : ''
+                            }`}
+                          >
+                            {vp.label}
+                          </span>
+                          <span className="font-label text-label-md text-on-surface-variant">
+                            {vp.hint}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Separated Audio */}
+                <div className="flex flex-col gap-2.5 pt-4 border-t border-outline-variant">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-label text-label-sm uppercase text-on-surface-variant">
+                      Separated Audio
+                    </span>
+                    <span className="font-label text-label-md text-on-surface-variant">
+                      Adobe Podcast ready
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isExtractingWav || keptRanges.length === 0}
+                      onClick={handleDownloadSeparatedWav}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-sm bg-surface-container border border-outline-variant text-label-md font-label text-on-surface hover:bg-surface-container-high disabled:opacity-40 transition-colors duration-state-change"
+                    >
+                      {isExtractingWav ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                      ) : (
+                        <span
+                          className="material-symbols-outlined text-[16px]"
+                          aria-hidden="true"
+                        >
+                          download
+                        </span>
+                      )}
+                      <span>
+                        {isExtractingWav ? 'Extracting...' : 'Download .wav'}
+                      </span>
+                    </button>
+
+                    <input
+                      ref={customAudioInputRef}
+                      type="file"
+                      accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] ?? null;
+                        if (f) onChangeCustomAudioFile(f);
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => customAudioInputRef.current?.click()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-sm bg-surface-container border border-outline-variant text-label-md font-label text-secondary hover:bg-surface-container-high transition-colors duration-state-change"
+                    >
+                      <span
+                        className="material-symbols-outlined text-[16px]"
+                        aria-hidden="true"
+                      >
+                        upload
+                      </span>
+                      <span>Re-Upload Audio</span>
+                    </button>
+                  </div>
+
+                  {customAudioFile && (
+                    <div className="px-3 py-2 rounded-sm bg-surface-container-lowest border border-secondary/50 flex items-center justify-between gap-2 text-label-md">
+                      <span className="text-secondary truncate">
+                        Clean audio:{' '}
+                        <strong className="font-semibold text-on-surface">
+                          {customAudioFile.name}
+                        </strong>{' '}
+                        (RNNoise bypassed)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onChangeCustomAudioFile(null)}
+                        aria-label="Revert to original video audio"
+                        title="Revert to original video audio"
+                        className="text-on-surface-variant hover:text-error shrink-0"
+                      >
+                        <span
+                          className="material-symbols-outlined text-[16px]"
+                          aria-hidden="true"
+                        >
+                          delete
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Screen Studio Mode */}
+                <div className="p-4 rounded-sm bg-surface-container border border-outline-variant flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="material-symbols-outlined text-[18px] text-tertiary"
+                        aria-hidden="true"
+                      >
+                        desktop_windows
+                      </span>
+                      <span className="font-label text-label-md text-on-surface">
+                        Screen Studio Mode
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-pressed={screenStudio.enabled}
+                      onClick={() =>
+                        onChangeScreenStudio({
+                          ...screenStudio,
+                          enabled: !screenStudio.enabled,
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-sm border font-mono text-mono-sm transition-colors duration-state-change ${
+                        screenStudio.enabled
+                          ? 'bg-surface-container-high border-tertiary text-tertiary font-semibold'
+                          : 'bg-surface-container-lowest border-outline-variant text-on-surface-variant'
+                      }`}
+                    >
+                      {screenStudio.enabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  {screenStudio.enabled && (
+                    <div className="flex flex-col gap-2 pt-2 border-t border-outline-variant">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-label text-label-md text-on-surface-variant">
+                          macOS Window Bar
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeScreenStudio({
+                              ...screenStudio,
+                              windowChrome: !screenStudio.windowChrome,
+                            })
+                          }
+                          className={`px-2 py-0.5 rounded-sm border font-mono text-mono-sm transition-colors ${
+                            screenStudio.windowChrome
+                              ? 'bg-surface-container-high border-primary text-primary'
+                              : 'bg-surface-container-lowest border-outline-variant text-on-surface-variant'
+                          }`}
+                        >
+                          {screenStudio.windowChrome ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {WALLPAPER_PRESETS.map((wp) => {
+                          const active = screenStudio.wallpaper === wp.id;
+                          return (
+                            <button
+                              key={wp.id}
+                              type="button"
+                              onClick={() =>
+                                onChangeScreenStudio({
+                                  ...screenStudio,
+                                  wallpaper: wp.id,
+                                })
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-label-md border transition-colors ${
+                                active
+                                  ? 'border-primary text-primary bg-surface-container-high'
+                                  : 'border-outline-variant text-on-surface-variant bg-surface-container-lowest hover:text-on-surface'
+                              }`}
+                            >
+                              <span
+                                className="w-3 h-3 rounded-full border border-on-surface/20 shrink-0"
+                                style={{ background: wp.previewCss }}
+                              />
+                              {wp.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Panel 2: Brand Kit */}
+            {activeTab === 'brand' && (
+              <div
+                role="tabpanel"
+                id="panel-brand"
+                aria-labelledby="tab-brand"
+                className="p-6 flex flex-col gap-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-label text-label-sm uppercase text-on-surface">
+                    Saved Brand Kit
+                  </span>
+                  <span className="font-label text-label-md text-secondary">
+                    Auto-Saved
+                  </span>
+                </div>
+
+                {/* Live Looping Intro & Outro Preview Stage */}
+                <BrandIntroPreview branding={channelBranding} />
+
+                {/* Logo Upload + Brand Color Swatches */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        try {
+                          const dataUrl = await resizeLogoFileToDataUrl(f);
+                          onChangeChannelBranding({
+                            ...channelBranding,
+                            logoDataUrl: dataUrl,
+                          });
+                        } catch {
+                          // ignore invalid image
+                        }
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                    {channelBranding.logoDataUrl ? (
+                      <div className="flex items-center gap-2 px-2 py-1 rounded-sm bg-surface-container-lowest border border-outline-variant">
+                        <img
+                          src={channelBranding.logoDataUrl}
+                          alt="Brand logo"
+                          className="w-5 h-5 object-contain rounded-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => logoInputRef.current?.click()}
+                          className="font-label text-label-md text-primary hover:underline"
+                        >
+                          Change
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeChannelBranding({
+                              ...channelBranding,
+                              logoDataUrl: '',
+                            })
+                          }
+                          aria-label="Remove logo"
+                          className="text-on-surface-variant hover:text-error"
+                        >
+                          <span
+                            className="material-symbols-outlined text-[14px]"
+                            aria-hidden="true"
+                          >
+                            delete
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => logoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm bg-surface-container border border-outline-variant text-label-md font-label text-on-surface hover:bg-surface-container-high transition-colors"
+                      >
+                        <span
+                          className="material-symbols-outlined text-[15px] text-primary"
+                          aria-hidden="true"
+                        >
+                          add_photo_alternate
+                        </span>
+                        Upload Logo PNG
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {BRAND_COLOR_PALETTES.map((pal) => {
+                      const active =
+                        channelBranding.primaryColor === pal.primary;
+                      return (
+                        <button
+                          key={pal.id}
+                          type="button"
+                          title={pal.label}
+                          onClick={() =>
+                            onChangeChannelBranding({
+                              ...channelBranding,
+                              primaryColor: pal.primary,
+                              accentColor: pal.accent,
+                            })
+                          }
+                          className={`w-5 h-5 rounded-full border-2 transition-transform ${
+                            active
+                              ? 'border-on-surface scale-110'
+                              : 'border-outline-variant hover:scale-105'
+                          }`}
+                          style={{
+                            background: `linear-gradient(135deg, ${pal.primary}, ${pal.accent})`,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Brand Name + Tagline */}
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={channelBranding.channelName}
+                    onChange={(e) =>
+                      onChangeChannelBranding({
+                        ...channelBranding,
+                        channelName: e.target.value,
+                      })
+                    }
+                    placeholder="Channel Name"
+                    aria-label="Brand name"
+                    className="px-3 py-2 rounded-sm bg-surface-container-lowest border border-outline-variant text-body-md text-on-surface placeholder:text-on-surface-variant outline-none focus:border-primary"
+                  />
+                  <input
+                    type="text"
+                    value={channelBranding.tagline}
+                    onChange={(e) =>
+                      onChangeChannelBranding({
+                        ...channelBranding,
+                        tagline: e.target.value,
+                      })
+                    }
+                    placeholder="Tagline (optional)"
+                    aria-label="Brand subtitle"
+                    className="px-3 py-2 rounded-sm bg-surface-container-lowest border border-outline-variant text-body-md text-on-surface placeholder:text-on-surface-variant outline-none focus:border-primary"
+                  />
+                </div>
+
+                {/* Intro Styles */}
+                <div className="flex flex-wrap gap-1.5">
+                  {INTRO_ANIMATION_STYLES.map((style) => {
+                    const active = channelBranding.introStyle === style.id;
+                    return (
+                      <button
+                        key={style.id}
+                        type="button"
+                        onClick={() =>
+                          onChangeChannelBranding({
+                            ...channelBranding,
+                            introStyle: style.id,
+                          })
+                        }
+                        className={`px-2.5 py-1.5 rounded-sm border text-label-md font-label transition-colors duration-state-change ${
+                          active
+                            ? 'bg-surface-container-high border-primary text-primary font-semibold'
+                            : 'bg-surface-container border-outline-variant text-on-surface-variant hover:text-on-surface'
+                        }`}
+                      >
+                        {style.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Outro & Watermark Controls */}
+                <div className="flex flex-col gap-2 pt-3 border-t border-outline-variant">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeChannelBranding({
+                          ...channelBranding,
+                          outroEnabled: !channelBranding.outroEnabled,
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-sm border text-label-md font-label transition-colors ${
+                        channelBranding.outroEnabled
+                          ? 'bg-surface-container-high border-primary text-primary font-semibold'
+                          : 'bg-surface-container border-outline-variant text-on-surface-variant'
+                      }`}
+                    >
+                      Outro Card: {channelBranding.outroEnabled ? 'ON' : 'OFF'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeChannelBranding({
+                          ...channelBranding,
+                          showWatermark: !channelBranding.showWatermark,
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-sm border text-label-md font-label transition-colors ${
+                        channelBranding.showWatermark
+                          ? 'bg-surface-container-high border-secondary text-secondary font-semibold'
+                          : 'bg-surface-container border-outline-variant text-on-surface-variant'
+                      }`}
+                    >
+                      Watermark: {channelBranding.showWatermark ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  {channelBranding.outroEnabled && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={channelBranding.outroCta ?? ''}
+                        onChange={(e) =>
+                          onChangeChannelBranding({
+                            ...channelBranding,
+                            outroCta: e.target.value,
+                          })
+                        }
+                        placeholder="LIKE, SHARE & SUBSCRIBE"
+                        aria-label="Outro CTA"
+                        className="px-3 py-2 rounded-sm bg-surface-container-lowest border border-outline-variant text-label-md text-on-surface placeholder:text-on-surface-variant outline-none focus:border-primary"
+                      />
+                      <input
+                        type="text"
+                        value={channelBranding.outroHandle ?? ''}
+                        onChange={(e) =>
+                          onChangeChannelBranding({
+                            ...channelBranding,
+                            outroHandle: e.target.value,
+                          })
+                        }
+                        placeholder="@handle or website"
+                        aria-label="Handle or website"
+                        className="px-3 py-2 rounded-sm bg-surface-container-lowest border border-outline-variant text-label-md text-on-surface placeholder:text-on-surface-variant outline-none focus:border-primary"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Panel 3: Captions & Format */}
+            {activeTab === 'captions' && (
+              <div
+                role="tabpanel"
+                id="panel-captions"
+                aria-labelledby="tab-captions"
+                className="p-6 flex flex-col gap-6"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    aria-pressed={captionsEnabled}
+                    onClick={() => onChangeCaptionsEnabled(!captionsEnabled)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-sm border text-label-md font-label font-semibold transition-colors duration-state-change ${
+                      captionsEnabled
+                        ? 'bg-surface-container border-secondary text-secondary'
+                        : 'bg-surface-container border-outline-variant text-on-surface-variant'
+                    }`}
+                  >
+                    <span
+                      className="material-symbols-outlined text-[16px]"
+                      aria-hidden="true"
+                    >
+                      subtitles
+                    </span>
+                    <span>Captions: {captionsEnabled ? 'ON' : 'OFF'}</span>
+                  </button>
+
+                  <select
+                    aria-label="Color grade preset"
+                    value={colorGrade}
+                    onChange={(e) =>
+                      onChangeColorGrade(e.target.value as ColorGradePreset)
+                    }
+                    className="px-3 py-1.5 rounded-sm bg-surface-container-lowest border border-outline-variant font-label text-label-md text-on-surface outline-none focus:border-primary"
+                  >
+                    {COLOR_GRADE_PRESETS.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Color: {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {captionsEnabled && (
+                  <div className="flex flex-col gap-2">
+                    <span className="font-label text-label-sm uppercase text-on-surface-variant">
+                      Caption Language
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {LANGUAGE_MODES.map((lang) => {
+                        const active = languageMode === lang.id;
+                        return (
+                          <button
+                            key={lang.id}
+                            type="button"
+                            onClick={() => onChangeLanguageMode(lang.id)}
+                            className={`px-3.5 py-1.5 rounded-sm border text-label-md font-label transition-colors duration-state-change ${
+                              active
+                                ? 'bg-surface-container-high border-primary text-primary font-semibold'
+                                : 'bg-surface-container border-outline-variant text-on-surface-variant hover:text-on-surface'
+                            }`}
+                          >
+                            {lang.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-2">
+                  <span className="font-label text-label-sm uppercase text-on-surface-variant">
+                    Edit Pacing
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {VIBES.map((v) => {
+                      const active = vibe === v.id;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => onChangeVibe(v.id)}
+                          className={`px-3.5 py-1.5 rounded-sm border text-label-md font-label transition-colors duration-state-change ${
+                            active
+                              ? 'bg-surface-container-high border-primary text-primary font-semibold'
+                              : 'bg-surface-container border-outline-variant text-on-surface-variant hover:text-on-surface'
+                          }`}
+                        >
+                          {v.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <span className="font-label text-label-sm uppercase text-on-surface-variant">
+                    Aspect Ratio
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ASPECT_RATIOS.map((ar) => {
+                      const active = aspectRatio === ar.id;
+                      return (
+                        <button
+                          key={ar.id}
+                          type="button"
+                          onClick={() => onChangeAspectRatio(ar.id)}
+                          className={`px-3.5 py-1.5 rounded-sm border text-label-md font-label transition-colors duration-state-change ${
+                            active
+                              ? 'bg-surface-container-high border-primary text-primary font-semibold'
+                              : 'bg-surface-container border-outline-variant text-on-surface-variant hover:text-on-surface'
+                          }`}
+                        >
+                          {ar.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             )}
           </div>
 
-          {/* Vibe & Aspect Ratio */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/80">
-            <div className="flex flex-wrap gap-1">
-              {VIBES.map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => onChangeVibe(v.id)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium border ${
-                    vibe === v.id
-                      ? 'bg-violet-600/20 border-violet-500 text-violet-200'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                  }`}
-                >
-                  {v.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {ASPECT_RATIOS.map((ar) => (
-                <button
-                  key={ar.id}
-                  type="button"
-                  onClick={() => onChangeAspectRatio(ar.id)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium border ${
-                    aspectRatio === ar.id
-                      ? 'bg-fuchsia-600/20 border-fuchsia-500 text-fuchsia-200'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                  }`}
-                >
-                  {ar.label}
-                </button>
-              ))}
-            </div>
+          {/* Inspector Footer CTA */}
+          <div className="p-4 bg-surface-container-lowest border-t border-outline-variant">
+            <button
+              type="button"
+              disabled={keptRanges.length === 0}
+              onClick={onStartAutoEdit}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-sm bg-primary-container text-on-primary-container font-label hover:bg-primary disabled:opacity-40 transition-colors duration-state-change ease-state-change"
+            >
+              <span
+                className="material-symbols-outlined text-[18px]"
+                aria-hidden="true"
+              >
+                auto_awesome
+              </span>
+              <span className="text-label-lg font-semibold">
+                Start AI Auto-Edit ({formatTime(totalKeptSec)} kept)
+              </span>
+            </button>
           </div>
-        </div>
-      </div>
-
-      {/* Bottom Sticky-Style Primary CTA */}
-      <div className="flex justify-end">
-        <button
-          type="button"
-          disabled={keptRanges.length === 0}
-          onClick={onStartAutoEdit}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 py-3.5 rounded-xl text-sm font-semibold bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 disabled:opacity-40 text-white shadow-lg shadow-violet-950/50 transition-all"
-        >
-          <Sparkles className="w-4 h-4" />
-          Start AI Auto-Edit ({formatTime(totalKeptSec)} kept)
-        </button>
-      </div>
+        </aside>
+      </main>
     </div>
   );
 };

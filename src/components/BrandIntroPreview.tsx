@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
 import type { ChannelBranding } from '../types/edl';
 import {
   renderChannelIntroFrame,
@@ -66,24 +65,16 @@ export const BrandIntroPreview: React.FC<BrandIntroPreviewProps> = ({
   }, [branding, mode, replayNonce]);
 
   return (
-    <div className="rounded-xl overflow-hidden bg-zinc-950 border border-zinc-800 flex flex-col">
-      <div className="relative w-full aspect-video bg-black flex items-center justify-center">
-        <canvas
-          ref={canvasRef}
-          width={640}
-          height={360}
-          className="w-full h-full object-contain"
-        />
-
-        {/* Intro / Outro Live Switcher */}
-        <div className="absolute top-2 left-2 flex items-center gap-1 p-0.5 rounded-lg bg-zinc-950/85 backdrop-blur-md border border-zinc-800">
+    <div className="p-4 rounded-sm bg-surface-container-lowest border border-outline-variant flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="inline-flex p-1 rounded-sm bg-surface-container border border-outline-variant gap-1">
           <button
             type="button"
             onClick={() => setMode('intro')}
-            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors ${
+            className={`px-2 py-1 rounded-sm font-label text-label-md transition-colors duration-state-change ${
               mode === 'intro'
-                ? 'bg-violet-600 text-white'
-                : 'text-zinc-400 hover:text-zinc-200'
+                ? 'bg-primary-container text-on-primary-container font-semibold'
+                : 'text-on-surface-variant hover:text-on-surface'
             }`}
           >
             Intro Preview
@@ -91,10 +82,10 @@ export const BrandIntroPreview: React.FC<BrandIntroPreviewProps> = ({
           <button
             type="button"
             onClick={() => setMode('outro')}
-            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors ${
+            className={`px-2 py-1 rounded-sm font-label text-label-md transition-colors duration-state-change ${
               mode === 'outro'
-                ? 'bg-fuchsia-600 text-white'
-                : 'text-zinc-400 hover:text-zinc-200'
+                ? 'bg-primary-container text-on-primary-container font-semibold'
+                : 'text-on-surface-variant hover:text-on-surface'
             }`}
           >
             Outro Preview
@@ -104,11 +95,26 @@ export const BrandIntroPreview: React.FC<BrandIntroPreviewProps> = ({
         <button
           type="button"
           onClick={() => setReplayNonce((n) => n + 1)}
-          className="absolute top-2 right-2 p-1.5 rounded-lg bg-zinc-950/80 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition-colors"
+          aria-label="Replay intro preview"
+          className="p-1 rounded-sm text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors duration-state-change"
           title="Replay animation"
         >
-          <RotateCcw className="w-3 h-3" />
+          <span
+            className="material-symbols-outlined text-[16px]"
+            aria-hidden="true"
+          >
+            refresh
+          </span>
         </button>
+      </div>
+
+      <div className="aspect-video w-full rounded-sm bg-surface-dim border border-outline-variant overflow-hidden flex items-center justify-center">
+        <canvas
+          ref={canvasRef}
+          width={640}
+          height={360}
+          className="w-full h-full object-contain"
+        />
       </div>
     </div>
   );

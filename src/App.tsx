@@ -1,7 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   Download,
-  Scissors,
   Volume2,
   Clock,
   ArrowLeft,
@@ -449,98 +448,129 @@ export function App() {
     progress.stage !== 'ready' &&
     progress.stage !== 'error';
 
-  return (
-    <div className="min-h-screen flex flex-col bg-zinc-950 text-zinc-100">
-      {/* Minimal Header */}
-      <header className="w-full border-b border-zinc-900 px-5 py-3.5 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-violet-600 to-fuchsia-600 flex items-center justify-center shadow-md shadow-violet-950/40">
-            <Scissors className="w-4 h-4 text-white" />
-          </div>
-          <span className="font-semibold tracking-tight text-white">
-            AutoCut <span className="text-violet-400">Free</span>
-          </span>
-          <span className="hidden sm:inline-block ml-1 px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-400">
-            Pro Suite • 100% Free Local AI Editor
-          </span>
-        </div>
+  const isUploadScreen =
+    stagedClips.length === 0 && !activeProject && !isProcessing;
+  const isPreEditScreen =
+    stagedClips.length > 0 && !activeProject && !isProcessing;
 
-        <div className="flex items-center gap-2">
-          {activeProject && (
-            <button
-              type="button"
-              onClick={handleBackToPreEdit}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-violet-200 bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 transition-colors"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              Back to Split &amp; Options
-            </button>
-          )}
-          {(stagedClips.length > 0 || activeProject) && (
-            <button
-              type="button"
-              onClick={handleFullReset}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-300 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Start Over
-            </button>
-          )}
+  if (isPreEditScreen) {
+    return (
+      <PreEditStudio
+        stagedClips={stagedClips}
+        ranges={ranges}
+        customChapters={customChapters}
+        vibe={vibe}
+        aspectRatio={aspectRatio}
+        languageMode={languageMode}
+        captionsEnabled={captionsEnabled}
+        autoChaptersEnabled={autoChaptersEnabled}
+        musicMood={musicMood}
+        voiceProfile={voiceProfile}
+        colorGrade={colorGrade}
+        channelBranding={channelBranding}
+        screenStudio={screenStudio}
+        customAudioFile={customAudioFile}
+        errorMessage={errorMessage}
+        onBackToUpload={handleFullReset}
+        onChangeCustomAudioFile={setCustomAudioFile}
+        onChangeRanges={setRanges}
+        onChangeCustomChapters={setCustomChapters}
+        onAddMoreFiles={handleFilesUploaded}
+        onChangeVibe={setVibe}
+        onChangeAspectRatio={setAspectRatio}
+        onChangeLanguageMode={setLanguageMode}
+        onChangeCaptionsEnabled={setCaptionsEnabled}
+        onChangeAutoChaptersEnabled={setAutoChaptersEnabled}
+        onChangeMusicMood={setMusicMood}
+        onChangeVoiceProfile={setVoiceProfile}
+        onChangeColorGrade={setColorGrade}
+        onChangeChannelBranding={handleUpdateBrandKit}
+        onChangeScreenStudio={setScreenStudio}
+        onStartAutoEdit={handleStartAutoEdit}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-surface text-on-surface font-body">
+      {/* Top Studio Header */}
+      <header className="w-full border-b border-outline-variant bg-surface-container-low">
+        <div className="max-w-[1360px] mx-auto px-6 py-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="w-8 h-8 rounded-sm bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
+              <span
+                className="material-symbols-outlined text-[18px]"
+                aria-hidden="true"
+              >
+                content_cut
+              </span>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-headline text-title-md text-on-surface">
+                AutoCut Free
+              </span>
+              <span
+                className="hidden sm:inline text-outline-variant"
+                aria-hidden="true"
+              >
+                /
+              </span>
+              <span className="hidden sm:inline-block font-label text-label-md text-on-surface-variant px-2 py-1 rounded-sm bg-surface-container border border-outline-variant">
+                Pro Suite • 100% Free Local AI Editor
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isUploadScreen && (
+              <span className="font-label text-label-md text-secondary inline-flex items-center gap-1 px-4 py-1 rounded-full bg-surface-container border border-outline-variant">
+                <span
+                  className="material-symbols-outlined text-[16px]"
+                  aria-hidden="true"
+                >
+                  shield_lock
+                </span>
+                <span>On-Device Processing</span>
+              </span>
+            )}
+            {activeProject && (
+              <button
+                type="button"
+                onClick={handleBackToPreEdit}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm text-label-md font-label text-on-surface bg-surface-container-high hover:border-primary border border-outline-variant transition-colors duration-state-change"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-primary" />
+                Back to Split &amp; Options
+              </button>
+            )}
+            {(stagedClips.length > 0 || activeProject) && (
+              <button
+                type="button"
+                onClick={handleFullReset}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm text-label-md font-label text-on-surface-variant hover:text-on-surface bg-surface-container hover:bg-surface-container-high border border-outline-variant transition-colors duration-state-change"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Start Over
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col items-center justify-center px-4 py-8 sm:py-10">
+      <main
+        className={`flex-1 flex flex-col items-center justify-center ${
+          isUploadScreen ? 'px-6 py-12' : 'px-4 py-8 sm:py-10'
+        }`}
+      >
         {/* Step 1: Clean Upload Screen */}
-        {stagedClips.length === 0 && !activeProject && !isProcessing && (
+        {isUploadScreen && (
           <DropzoneView
             capabilities={capabilities}
             isLoadingFiles={isLoadingFiles}
             errorMessage={errorMessage}
             onFilesUploaded={handleFilesUploaded}
           />
-        )}
-
-        {/* Step 2: Pre-Edit Studio (Split & Remove, Custom Chapters, Music, Voice, Intro) */}
-        {stagedClips.length > 0 && !activeProject && !isProcessing && (
-          <div className="w-full flex flex-col gap-4">
-            {errorMessage && (
-              <div className="max-w-5xl w-full mx-auto p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
-                {errorMessage}
-              </div>
-            )}
-            <PreEditStudio
-              stagedClips={stagedClips}
-              ranges={ranges}
-              customChapters={customChapters}
-              vibe={vibe}
-              aspectRatio={aspectRatio}
-              languageMode={languageMode}
-              captionsEnabled={captionsEnabled}
-              autoChaptersEnabled={autoChaptersEnabled}
-              musicMood={musicMood}
-              voiceProfile={voiceProfile}
-              colorGrade={colorGrade}
-              channelBranding={channelBranding}
-              screenStudio={screenStudio}
-              customAudioFile={customAudioFile}
-              onChangeCustomAudioFile={setCustomAudioFile}
-              onChangeRanges={setRanges}
-              onChangeCustomChapters={setCustomChapters}
-              onAddMoreFiles={handleFilesUploaded}
-              onChangeVibe={setVibe}
-              onChangeAspectRatio={setAspectRatio}
-              onChangeLanguageMode={setLanguageMode}
-              onChangeCaptionsEnabled={setCaptionsEnabled}
-              onChangeAutoChaptersEnabled={setAutoChaptersEnabled}
-              onChangeMusicMood={setMusicMood}
-              onChangeVoiceProfile={setVoiceProfile}
-              onChangeColorGrade={setColorGrade}
-              onChangeChannelBranding={handleUpdateBrandKit}
-              onChangeScreenStudio={setScreenStudio}
-              onStartAutoEdit={handleStartAutoEdit}
-            />
-          </div>
         )}
 
         {/* Step 3: Smooth Chunked Processing */}
