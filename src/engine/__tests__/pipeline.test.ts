@@ -11,6 +11,9 @@ import {
   mapOutputTimeToSource,
 } from '../edlUtils';
 import { encodeMonoPcmToWavBlob } from '../wavEncoder';
+import { buildExportFramePlan } from '../mp4Exporter';
+import { createDefaultDirectorSettings } from '../aiDirector';
+import type { EditDecisionList } from '../../types/edl';
 
 function generateTone(
   sampleRate: number,
@@ -156,5 +159,66 @@ describe('EDL Utilities', () => {
     expect(view.getUint16(34, true)).toBe(16); // Bits per sample
     expect(str(36, 4)).toBe('data');
     expect(view.getUint32(40, true)).toBe(pcm.length * 2);
+  });
+
+  it('plans sequential monotonic decoder runs across intro, chapters, silence cuts, and reordered parts', () => {
+    const baseEdl: EditDecisionList = {
+      version: 1,
+      createdAt: Date.now(),
+      vibe: 'auto',
+      aspectRatio: '16:9',
+      captionStyle: 'bold-pop',
+      directorSettings: createDefaultDirectorSettings('auto', '16:9'),
+      sourceDurationSec: 20,
+      outputDurationSec: 6,
+      segments: [
+        { id: 'intro', kind: 'intro', clipIndex: 0, sourceStart: 0, sourceEnd: 0, outputStart: 0, outputEnd: 1, energy: 0 },
+        { id: 'v1', kind: 'video', clipIndex: 0, sourceStart: 0, sourceEnd: 2, outputStart: 1, outputEnd: 3, energy: 0.2 },
+        { id: 'ch', kind: 'chapter', clipIndex: 0, sourceStart: 5, sourceEnd: 5, outputStart: 3, outputEnd: 4, energy: 0 },
+        { id: 'v2', kind: 'video', clipIndex: 0, sourceStart: 5, sourceEnd: 7, outputStart: 4, outputEnd: 6, energy: 0.2 },
+      ],
+      captions: [],
+      zoomCues: [],
+      motionGraphics: [],
+      transitions: [],
+      sfxCues: [],
+      reframeTrack: [],
+      brollCues: [],
+      transcriptWordCount: 0,
+      summary: 'test',
+      audioStats: {
+        noiseFloorDb: -50,
+        noiseReductionDb: 12,
+        originalLufs: -18,
+        targetLufs: -14,
+        gainAppliedDb: 4,
+        silencesRemovedCount: 1,
+        timeSavedSec: 3,
+        peakAmplitude: 0.85,
+      },
+    };
+
+    const plan = buildExportFramePlan(baseEdl, 10);
+    // Intro + chapter + two silence-separated video segments of clip 0 should share ONE single sequential run!
+    expect(plan.runsByClip.get(0)?.length).toBe(1);
+    const ts = plan.runsByClip.get(0)![0].timestamps;
+    expect(ts.length).toBe(40); // 2s + 2s at 10fps
+    for (let i = 1; i < ts.length; i++) {
+      expect(ts[i]).toBeGreaterThanOrEqual(ts[i - 1]);
+    }
+
+    // Reordered parts (10..12s placed BEFORE 0..2s) should split cleanly into 2 monotonic runs
+    const reorderedEdl: EditDecisionList = {
+      ...baseEdl,
+      outputDurationSec: 4,
+      segments: [
+        { id: 'r1', kind: 'video', clipIndex: 0, sourceStart: 10, sourceEnd: 12, outputStart: 0, outputEnd: 2, energy: 0.2 },
+        { id: 'r2', kind: 'video', clipIndex: 0, sourceStart: 0, sourceEnd: 2, outputStart: 2, outputEnd: 4, energy: 0.2 },
+      ],
+    };
+    const reorderedPlan = buildExportFramePlan(reorderedEdl, 10);
+    expect(reorderedPlan.runsByClip.get(0)?.length).toBe(2);
+    expect(reorderedPlan.runsByClip.get(0)![0].timestamps[0]).toBeCloseTo(10, 1);
+    expect(reorderedPlan.runsByClip.get(0)![1].timestamps[0]).toBeCloseTo(0, 1);
   });
 });

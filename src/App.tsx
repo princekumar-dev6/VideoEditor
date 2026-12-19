@@ -420,6 +420,7 @@ export function App() {
     try {
       const { exportEditedMp4 } = await import('./engine/mp4Exporter');
       const blob = await exportEditedMp4({
+        clipFiles: activeProject.files,
         videoUrls: activeProject.videoUrls,
         clipMetadatas: activeProject.clipMetadatas,
         metadata: activeProject.metadata,

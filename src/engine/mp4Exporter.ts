@@ -1,4 +1,12 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
+import {
+  ALL_FORMATS,
+  BlobSource,
+  Input,
+  UrlSource,
+  VideoSampleSink,
+  type VideoSample,
+} from 'mediabunny';
 import type {
   EditDecisionList,
   ExportProgress,
@@ -8,6 +16,7 @@ import {
   computeOutputDimensions,
   drawCompositedFrame,
   mapOutputTimeToSource,
+  type TimelinePoint,
 } from './edlUtils';
 import { renderAnimatedCaptions } from './captionRenderer';
 import { renderMotionGraphics } from './motionGraphics';
@@ -30,6 +39,8 @@ import { preloadBrandLogoImage } from './brandKitStore';
 import { preloadBRollImages, renderBRollOverlay } from './brollEngine';
 
 export interface ExportMp4Options {
+  /** Original File handles when available (fastest zero-fetch BlobSource for WebCodecs decoding) */
+  clipFiles?: File[];
   videoUrls: string[];
   clipMetadatas: VideoMetadata[];
   metadata: VideoMetadata;
@@ -42,6 +53,197 @@ export interface ExportMp4Options {
   onProgress?: (progress: ExportProgress) => void;
 }
 
+export interface ClipTimestampRun {
+  clipIndex: number;
+  timestamps: number[];
+}
+
+export interface PlannedExportFrame {
+  frameIdx: number;
+  outputTimeSec: number;
+  mapped: TimelinePoint;
+  /** Index into the clip's monotonic run list (only set for video frames) */
+  clipRunIndex?: number;
+}
+
+/**
+ * Plans all export frames up front and groups each clip's video timestamps into
+ * monotonically non-decreasing runs so hardware VideoDecoder decodes every GOP
+ * sequentially (at most once) instead of random-seeking on every frame.
+ */
+export function buildExportFramePlan(
+  edl: EditDecisionList,
+  fps: number,
+  clipBoundsByIndex?: Map<number, { minTime: number; maxTime: number }>
+): {
+  frames: PlannedExportFrame[];
+  runsByClip: Map<number, ClipTimestampRun[]>;
+} {
+  const totalFrames = Math.max(1, Math.ceil(edl.outputDurationSec * fps));
+  const frames: PlannedExportFrame[] = [];
+  const runsByClip = new Map<number, ClipTimestampRun[]>();
+  const lastTimeByClip = new Map<number, number>();
+
+  for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+    const outputTimeSec = frameIdx / fps;
+    const mapped = mapOutputTimeToSource(edl, outputTimeSec);
+    if (!mapped) break;
+
+    const kind = mapped.segment.kind;
+    if (kind === 'intro' || kind === 'chapter' || kind === 'outro') {
+      frames.push({ frameIdx, outputTimeSec, mapped });
+      continue;
+    }
+
+    const clipIndex = mapped.segment.clipIndex ?? 0;
+    const bounds = clipBoundsByIndex?.get(clipIndex);
+    let clampedSourceTime = Math.max(0, mapped.sourceTime);
+    if (bounds) {
+      clampedSourceTime = Math.max(
+        bounds.minTime,
+        Math.min(bounds.maxTime, clampedSourceTime)
+      );
+    }
+
+    let runs = runsByClip.get(clipIndex);
+    if (!runs) {
+      runs = [];
+      runsByClip.set(clipIndex, runs);
+    }
+
+    const prevTime = lastTimeByClip.get(clipIndex);
+    if (
+      runs.length === 0 ||
+      (prevTime !== undefined && clampedSourceTime < prevTime - 1e-4)
+    ) {
+      runs.push({ clipIndex, timestamps: [clampedSourceTime] });
+    } else {
+      runs[runs.length - 1].timestamps.push(clampedSourceTime);
+    }
+    lastTimeByClip.set(clipIndex, clampedSourceTime);
+
+    frames.push({
+      frameIdx,
+      outputTimeSec,
+      mapped,
+      clipRunIndex: runs.length - 1,
+    });
+  }
+
+  return { frames, runsByClip };
+}
+
+interface FastClipDecoder {
+  input: Input;
+  sink: VideoSampleSink;
+  minTime: number;
+  maxTime: number;
+  activeRunIndex: number;
+  activeIterator: AsyncGenerator<VideoSample | null, void, unknown> | null;
+  lastSample: VideoSample | null;
+  failed: boolean;
+}
+
+async function tryInitFastClipDecoder(
+  file: File | undefined,
+  url: string
+): Promise<FastClipDecoder | null> {
+  if (typeof VideoDecoder === 'undefined') return null;
+
+  let input: Input | null = null;
+  try {
+    const source = file ? new BlobSource(file) : new UrlSource(url);
+    input = new Input({
+      formats: ALL_FORMATS,
+      source,
+    });
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) {
+      input.dispose();
+      return null;
+    }
+    const decodable = await track.canDecode();
+    if (!decodable) {
+      input.dispose();
+      return null;
+    }
+
+    const firstTs = (await track.getFirstTimestamp()) ?? 0;
+    const rawDur = await track.computeDuration();
+    const minTime = Number.isFinite(firstTs) ? Math.max(0, firstTs) : 0;
+    const maxTime =
+      Number.isFinite(rawDur) && rawDur > minTime
+        ? Math.max(minTime, rawDur - 0.005)
+        : Number.POSITIVE_INFINITY;
+
+    return {
+      input,
+      sink: new VideoSampleSink(track),
+      minTime,
+      maxTime,
+      activeRunIndex: -1,
+      activeIterator: null,
+      lastSample: null,
+      failed: false,
+    };
+  } catch {
+    try {
+      input?.dispose();
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+}
+
+async function getNextFastVideoSample(
+  decoder: FastClipDecoder,
+  runIndex: number,
+  runs: ClipTimestampRun[]
+): Promise<VideoSample | null> {
+  if (decoder.failed) return null;
+
+  try {
+    if (decoder.activeRunIndex !== runIndex || !decoder.activeIterator) {
+      if (decoder.activeIterator) {
+        try {
+          await decoder.activeIterator.return();
+        } catch {
+          // ignore
+        }
+      }
+      const run = runs[runIndex];
+      if (!run) return null;
+      decoder.activeRunIndex = runIndex;
+      decoder.activeIterator = decoder.sink.samplesAtTimestamps(run.timestamps);
+    }
+
+    const result = await decoder.activeIterator.next();
+    if (!result.done && result.value) {
+      decoder.lastSample?.close();
+      decoder.lastSample = result.value;
+      return result.value;
+    }
+    return decoder.lastSample;
+  } catch {
+    decoder.failed = true;
+    return null;
+  }
+}
+
+async function loadFallbackVideoElement(url: string): Promise<HTMLVideoElement> {
+  const v = document.createElement('video');
+  v.src = url;
+  v.muted = true;
+  v.playsInline = true;
+  v.preload = 'auto';
+  await new Promise<void>((resolve, reject) => {
+    v.onloadeddata = () => resolve();
+    v.onerror = () => reject(new Error('Could not load video clip for export.'));
+  });
+  return v;
+}
+
 function seekVideoElement(
   video: HTMLVideoElement,
   timeSec: number
@@ -51,7 +253,7 @@ function seekVideoElement(
       0,
       Math.min(timeSec, Math.max(0, video.duration - 0.01))
     );
-    if (Math.abs(video.currentTime - safeTime) < 0.002 && video.readyState >= 2) {
+    if (Math.abs(video.currentTime - safeTime) < 0.008 && video.readyState >= 2) {
       resolve();
       return;
     }
@@ -83,22 +285,28 @@ async function pickSupportedVideoCodec(
   const candidates = ['avc1.640028', 'avc1.4d0028', 'avc1.42001f'];
   const bitrate = width * height >= 1920 * 1080 ? 8_000_000 : 5_000_000;
 
-  for (const codec of candidates) {
-    const config: VideoEncoderConfig = {
-      codec,
-      width,
-      height,
-      bitrate,
-      framerate: fps,
-      hardwareAcceleration: 'prefer-hardware',
-    };
-    try {
-      const support = await VideoEncoder.isConfigSupported(config);
-      if (support.supported) {
-        return config;
+  // Prefer realtime latencyMode first: disables B-frame reordering & lookahead for ~2x faster hardware encode
+  const latencyModes: Array<'realtime' | 'quality'> = ['realtime', 'quality'];
+
+  for (const latencyMode of latencyModes) {
+    for (const codec of candidates) {
+      const config: VideoEncoderConfig = {
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        hardwareAcceleration: 'prefer-hardware',
+        latencyMode,
+      };
+      try {
+        const support = await VideoEncoder.isConfigSupported(config);
+        if (support.supported) {
+          return config;
+        }
+      } catch {
+        // Try next codec
       }
-    } catch {
-      // Try next codec
     }
   }
 
@@ -113,6 +321,7 @@ async function pickSupportedVideoCodec(
 
 export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> {
   const {
+    clipFiles,
     videoUrls,
     clipMetadatas,
     metadata,
@@ -146,44 +355,57 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
     maxDimension
   );
 
-  const totalFrames = Math.max(1, Math.ceil(edl.outputDurationSec * fps));
+  // Preload Brand Kit logo & B-Roll images/videos in parallel with clip decoder setup
+  const brollVideos = new Map<string, HTMLVideoElement>();
+  const fastDecoders: Array<FastClipDecoder | null> = new Array(
+    videoUrls.length
+  ).fill(null);
+  const fallbackVideos = new Map<number, HTMLVideoElement>();
 
-  // Preload Brand Kit logo & B-Roll images/videos
+  const loadBrollVideos = async () => {
+    for (const cue of edl.brollCues ?? []) {
+      if (cue.assetKind === 'video' && !brollVideos.has(cue.assetId)) {
+        const bv = document.createElement('video');
+        bv.src = cue.assetUrl;
+        bv.muted = true;
+        bv.playsInline = true;
+        bv.preload = 'auto';
+        await new Promise<void>((resolve) => {
+          bv.onloadeddata = () => resolve();
+          bv.onerror = () => resolve();
+        });
+        brollVideos.set(cue.assetId, bv);
+      }
+    }
+  };
+
   await Promise.all([
     preloadBrandLogoImage(edl.directorSettings?.channelBranding?.logoDataUrl),
     preloadBRollImages(edl.brollCues ?? []),
+    loadBrollVideos(),
+    ...videoUrls.map(async (url, idx) => {
+      const fast = await tryInitFastClipDecoder(clipFiles?.[idx], url);
+      if (fast) {
+        fastDecoders[idx] = fast;
+      } else {
+        fallbackVideos.set(idx, await loadFallbackVideoElement(url));
+      }
+    }),
   ]);
 
-  const brollVideos = new Map<string, HTMLVideoElement>();
-  for (const cue of edl.brollCues ?? []) {
-    if (cue.assetKind === 'video' && !brollVideos.has(cue.assetId)) {
-      const bv = document.createElement('video');
-      bv.src = cue.assetUrl;
-      bv.muted = true;
-      bv.playsInline = true;
-      bv.preload = 'auto';
-      await new Promise<void>((resolve) => {
-        bv.onloadeddata = () => resolve();
-        bv.onerror = () => resolve();
-      });
-      brollVideos.set(cue.assetId, bv);
+  const clipBoundsByIndex = new Map<number, { minTime: number; maxTime: number }>();
+  fastDecoders.forEach((dec, idx) => {
+    if (dec) {
+      clipBoundsByIndex.set(idx, { minTime: dec.minTime, maxTime: dec.maxTime });
     }
-  }
+  });
 
-  // Load offscreen video elements for all merged clips
-  const videos: HTMLVideoElement[] = [];
-  for (const url of videoUrls) {
-    const v = document.createElement('video');
-    v.src = url;
-    v.muted = true;
-    v.playsInline = true;
-    v.preload = 'auto';
-    await new Promise<void>((resolve, reject) => {
-      v.onloadeddata = () => resolve();
-      v.onerror = () => reject(new Error('Could not load video clip for export.'));
-    });
-    videos.push(v);
-  }
+  const { frames, runsByClip } = buildExportFramePlan(
+    edl,
+    fps,
+    clipBoundsByIndex
+  );
+  const totalFrames = Math.max(1, frames.length);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -192,6 +414,10 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
   if (!ctx) {
     throw new Error('Could not initialize 2D compositing canvas.');
   }
+
+  // Reusable scratch canvas only used if a phone clip has non-zero rotation/flip metadata
+  let rotCanvas: HTMLCanvasElement | null = null;
+  let rotCtx: CanvasRenderingContext2D | null = null;
 
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
@@ -227,17 +453,22 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
   });
 
   const startWallMs = performance.now();
+  let lastProgressWallMs = 0;
 
   try {
-    // 1. Encode mixed audio (cleaned voice + auto-ducked music + synced SFX)
-    const chunkFrames = 1024;
+    // 1. Encode mixed audio in larger 4096-frame chunks (4x fewer AudioData allocations & IPC calls)
+    const chunkFrames = 4096;
+    const reusableChunk = new Float32Array(chunkFrames);
     for (let offset = 0; offset < editedPcm.length; offset += chunkFrames) {
       if (signal?.aborted) throw new Error('Export cancelled.');
       if (encodeError) throw encodeError;
 
       const frameCount = Math.min(chunkFrames, editedPcm.length - offset);
-      const slice = new Float32Array(frameCount);
-      slice.set(editedPcm.subarray(offset, offset + frameCount));
+      const dataBuf =
+        frameCount === chunkFrames
+          ? reusableChunk
+          : new Float32Array(frameCount);
+      dataBuf.set(editedPcm.subarray(offset, offset + frameCount));
 
       const timestampUs = Math.round((offset / sampleRate) * 1_000_000);
       const audioData = new AudioData({
@@ -246,29 +477,28 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
         numberOfFrames: frameCount,
         numberOfChannels: 1,
         timestamp: timestampUs,
-        data: slice,
+        data: dataBuf,
       });
 
       audioEncoder.encode(audioData);
       audioData.close();
 
       while (audioEncoder.encodeQueueSize > 32) {
-        await new Promise((r) => setTimeout(r, 2));
+        await new Promise((r) => setTimeout(r, 1));
       }
     }
 
-    // 2. Encode video frames (Channel Intro, Chapter Cards, Merged Video Clips)
+    // 2. Encode video frames using sequential hardware VideoDecoder (fallback to HTMLVideoElement if needed)
     const frameDurationUs = Math.round(1_000_000 / fps);
     const settings = edl.directorSettings;
+    const colorFilter = getCanvasColorFilter(settings?.colorGrade ?? 'natural');
 
-    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+    for (let i = 0; i < frames.length; i++) {
       if (signal?.aborted) throw new Error('Export cancelled.');
       if (encodeError) throw encodeError;
 
-      const outputTimeSec = frameIdx / fps;
-      const mapped = mapOutputTimeToSource(edl, outputTimeSec);
-      if (!mapped) break;
-
+      const planned = frames[i];
+      const { frameIdx, outputTimeSec, mapped } = planned;
       const seg = mapped.segment;
 
       if (seg.kind === 'intro') {
@@ -298,55 +528,108 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
         );
       } else {
         const clipIdx = seg.clipIndex ?? 0;
-        const vid = videos[clipIdx] ?? videos[0];
         const clipMeta = clipMetadatas[clipIdx] ?? metadata;
-        await seekVideoElement(vid, mapped.sourceTime);
+        const fastDec = fastDecoders[clipIdx];
 
-        const useSmartReframe =
-          clipIdx === 0 &&
-          edl.aspectRatio !== 'original' &&
-          (edl.reframeTrack?.length ?? 0) > 0;
-        const baseFocus = useSmartReframe
-          ? evaluateReframeAtSourceTime(edl.reframeTrack, mapped.sourceTime)
-          : { focusX: 0.5, focusY: 0.5 };
+        let drawSource: CanvasImageSource | null = null;
+        let srcWidth = clipMeta.width;
+        let srcHeight = clipMeta.height;
+        let frameToClose: VideoFrame | null = null;
 
-        const camera = evaluateFocalZoomAtTime(
-          settings?.zoomTargets,
-          edl.zoomCues,
-          outputTimeSec,
-          baseFocus
-        );
-
-        const colorFilter = getCanvasColorFilter(settings?.colorGrade ?? 'natural');
-
-        if (settings?.screenStudio?.enabled) {
-          drawScreenStudioFrame(
-            ctx,
-            vid,
-            clipMeta.width,
-            clipMeta.height,
-            width,
-            height,
-            settings.screenStudio,
-            camera.zoom,
-            camera.focusX,
-            camera.focusY,
-            colorFilter
+        if (fastDec && !fastDec.failed && planned.clipRunIndex !== undefined) {
+          const runs = runsByClip.get(clipIdx) ?? [];
+          const sample = await getNextFastVideoSample(
+            fastDec,
+            planned.clipRunIndex,
+            runs
           );
-        } else {
-          if (colorFilter !== 'none') ctx.filter = colorFilter;
-          drawCompositedFrame(
-            ctx,
-            vid,
-            clipMeta.width,
-            clipMeta.height,
-            width,
-            height,
-            camera.zoom,
-            camera.focusX,
-            camera.focusY
+          if (sample) {
+            srcWidth = sample.displayWidth || clipMeta.width;
+            srcHeight = sample.displayHeight || clipMeta.height;
+            if (sample.rotation === 0 && !sample.flip) {
+              frameToClose = sample.toVideoFrame();
+              drawSource = frameToClose;
+            } else {
+              if (
+                !rotCanvas ||
+                rotCanvas.width !== srcWidth ||
+                rotCanvas.height !== srcHeight
+              ) {
+                rotCanvas = document.createElement('canvas');
+                rotCanvas.width = srcWidth;
+                rotCanvas.height = srcHeight;
+                rotCtx = rotCanvas.getContext('2d', { alpha: false });
+              }
+              if (rotCtx && rotCanvas) {
+                sample.draw(rotCtx, 0, 0, srcWidth, srcHeight);
+                drawSource = rotCanvas;
+              }
+            }
+          }
+        }
+
+        // Seamless automatic fallback to HTMLVideoElement if fast decoder unavailable or failed mid-stream
+        if (!drawSource) {
+          let vid = fallbackVideos.get(clipIdx);
+          if (!vid) {
+            vid = await loadFallbackVideoElement(
+              videoUrls[clipIdx] ?? videoUrls[0]
+            );
+            fallbackVideos.set(clipIdx, vid);
+          }
+          await seekVideoElement(vid, mapped.sourceTime);
+          drawSource = vid;
+          srcWidth = clipMeta.width;
+          srcHeight = clipMeta.height;
+        }
+
+        try {
+          const useSmartReframe =
+            clipIdx === 0 &&
+            edl.aspectRatio !== 'original' &&
+            (edl.reframeTrack?.length ?? 0) > 0;
+          const baseFocus = useSmartReframe
+            ? evaluateReframeAtSourceTime(edl.reframeTrack, mapped.sourceTime)
+            : { focusX: 0.5, focusY: 0.5 };
+
+          const camera = evaluateFocalZoomAtTime(
+            settings?.zoomTargets,
+            edl.zoomCues,
+            outputTimeSec,
+            baseFocus
           );
-          if (colorFilter !== 'none') ctx.filter = 'none';
+
+          if (settings?.screenStudio?.enabled) {
+            drawScreenStudioFrame(
+              ctx,
+              drawSource,
+              srcWidth,
+              srcHeight,
+              width,
+              height,
+              settings.screenStudio,
+              camera.zoom,
+              camera.focusX,
+              camera.focusY,
+              colorFilter
+            );
+          } else {
+            if (colorFilter !== 'none') ctx.filter = colorFilter;
+            drawCompositedFrame(
+              ctx,
+              drawSource,
+              srcWidth,
+              srcHeight,
+              width,
+              height,
+              camera.zoom,
+              camera.focusX,
+              camera.focusY
+            );
+            if (colorFilter !== 'none') ctx.filter = 'none';
+          }
+        } finally {
+          frameToClose?.close();
         }
 
         // Seek any active video B-Roll cue before compositing
@@ -359,7 +642,8 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
         if (activeVideoBRoll) {
           const bvid = brollVideos.get(activeVideoBRoll.assetId);
           if (bvid && bvid.duration > 0) {
-            const localT = (outputTimeSec - activeVideoBRoll.outputStart) % bvid.duration;
+            const localT =
+              (outputTimeSec - activeVideoBRoll.outputStart) % bvid.duration;
             await seekVideoElement(bvid, localT);
           }
         }
@@ -421,18 +705,20 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
       videoEncoder.encode(videoFrame, { keyFrame });
       videoFrame.close();
 
-      while (videoEncoder.encodeQueueSize > 8) {
-        await new Promise((r) => setTimeout(r, 4));
+      while (videoEncoder.encodeQueueSize > 24) {
+        await new Promise((r) => setTimeout(r, 1));
       }
 
-      if (frameIdx % 5 === 0 || frameIdx === totalFrames - 1) {
-        const elapsedSec = Math.max(0.05, (performance.now() - startWallMs) / 1000);
+      const nowMs = performance.now();
+      if (nowMs - lastProgressWallMs >= 150 || i === frames.length - 1) {
+        lastProgressWallMs = nowMs;
+        const elapsedSec = Math.max(0.05, (nowMs - startWallMs) / 1000);
         onProgress?.({
           phase: 'encoding',
-          percent: Math.round(((frameIdx + 1) / totalFrames) * 95),
-          currentFrame: frameIdx + 1,
+          percent: Math.round(((i + 1) / totalFrames) * 95),
+          currentFrame: i + 1,
           totalFrames,
-          fpsSpeed: Math.round((frameIdx + 1) / elapsedSec),
+          fpsSpeed: Math.round((i + 1) / elapsedSec),
         });
       }
     }
@@ -458,6 +744,26 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
 
     return new Blob([target.buffer], { type: 'video/mp4' });
   } finally {
+    for (const dec of fastDecoders) {
+      if (!dec) continue;
+      try {
+        dec.lastSample?.close();
+      } catch {
+        // ignore
+      }
+      if (dec.activeIterator) {
+        try {
+          await dec.activeIterator.return();
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        dec.input.dispose();
+      } catch {
+        // ignore
+      }
+    }
     try {
       videoEncoder.close();
     } catch {
@@ -468,7 +774,7 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
     } catch {
       // ignore
     }
-    videos.forEach((v) => {
+    fallbackVideos.forEach((v) => {
       v.removeAttribute('src');
       v.load();
     });
