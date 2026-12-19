@@ -10,6 +10,7 @@ import {
   formatTime,
   mapOutputTimeToSource,
 } from '../edlUtils';
+import { encodeMonoPcmToWavBlob } from '../wavEncoder';
 
 function generateTone(
   sampleRate: number,
@@ -133,5 +134,27 @@ describe('EDL Utilities', () => {
     expect(formatTime(0)).toBe('0:00');
     expect(formatTime(65)).toBe('1:05');
     expect(formatTime(300)).toBe('5:00');
+  });
+
+  it('encodes mono Float32 PCM to a valid 16-bit PCM WAV blob', async () => {
+    const pcm = new Float32Array([0, 0.5, -0.5, 1.0, -1.0]);
+    const blob = encodeMonoPcmToWavBlob(pcm, 48000);
+    expect(blob.type).toBe('audio/wav');
+    expect(blob.size).toBe(44 + pcm.length * 2);
+
+    const buf = await blob.arrayBuffer();
+    const view = new DataView(buf);
+    const str = (offset: number, len: number) =>
+      String.fromCharCode(...new Uint8Array(buf, offset, len));
+
+    expect(str(0, 4)).toBe('RIFF');
+    expect(str(8, 4)).toBe('WAVE');
+    expect(str(12, 4)).toBe('fmt ');
+    expect(view.getUint16(20, true)).toBe(1); // PCM
+    expect(view.getUint16(22, true)).toBe(1); // Mono
+    expect(view.getUint32(24, true)).toBe(48000); // Sample rate
+    expect(view.getUint16(34, true)).toBe(16); // Bits per sample
+    expect(str(36, 4)).toBe('data');
+    expect(view.getUint32(40, true)).toBe(pcm.length * 2);
   });
 });

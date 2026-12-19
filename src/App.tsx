@@ -120,6 +120,7 @@ export function App() {
   const [screenStudio, setScreenStudio] = useState<ScreenStudioSettings>(() => ({
     ...DEFAULT_SCREEN_STUDIO,
   }));
+  const [customAudioFile, setCustomAudioFile] = useState<File | null>(null);
 
   const handleUpdateBrandKit = (next: ChannelBranding) => {
     setChannelBranding(next);
@@ -243,6 +244,8 @@ export function App() {
           colorGrade,
           channelBranding,
           screenStudio,
+          customAudioFile,
+          skipDenoiseForCustomAudio: Boolean(customAudioFile),
           keptRanges: ranges,
           preloadedClipMetadatas: stagedClips.map((c) => c.metadata),
           preloadedVideoUrls: stagedClips.map((c) => c.url),
@@ -429,6 +432,7 @@ export function App() {
     setStagedClips([]);
     setRanges([]);
     setCustomChapters([]);
+    setCustomAudioFile(null);
     setVersions([]);
     setActiveVersionIdx(0);
     setActiveShortProject(null);
@@ -519,6 +523,8 @@ export function App() {
               colorGrade={colorGrade}
               channelBranding={channelBranding}
               screenStudio={screenStudio}
+              customAudioFile={customAudioFile}
+              onChangeCustomAudioFile={setCustomAudioFile}
               onChangeRanges={setRanges}
               onChangeCustomChapters={setCustomChapters}
               onAddMoreFiles={handleFilesUploaded}

@@ -597,13 +597,13 @@ export function buildStructuredTimeline(
   // Determine which video segment indices open a Chapter Part Card
   // Priority 1: User-defined custom chapters on the timeline
   // Priority 2: Auto-create chapters if user didn't provide custom chapters
-  const chapterBySegIndex = new Map<number, string>();
+  const chapterBySegIndex = new Map<number, { title: string; rawTime?: number }>();
   const customList = (settings.customChapters ?? [])
     .filter((c) => c.title.trim().length > 0)
     .sort((a, b) => a.timeSec - b.timeSec);
 
   if (customList.length > 0) {
-    // Split any continuous video segment that spans across a custom chapter's exact timestamp
+    // 1. Split any continuous video segment strictly containing ch.timeSec (0.15s margin)
     for (const ch of customList) {
       const splitNext: SpeechSegment[] = [];
       for (const seg of videoSegs) {
@@ -616,7 +616,7 @@ export function buildStructuredTimeline(
             ? seg.audioSourceEnd
             : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceEnd;
 
-        if (ch.timeSec > segAudioStart + 0.25 && ch.timeSec < segAudioEnd - 0.25) {
+        if (ch.timeSec > segAudioStart + 0.15 && ch.timeSec < segAudioEnd - 0.15) {
           const offset = ch.timeSec - segAudioStart;
           splitNext.push({
             ...seg,
@@ -637,23 +637,35 @@ export function buildStructuredTimeline(
       videoSegs = splitNext;
     }
 
+    // 2. Snap each custom chapter to the FIRST segment starting at or after ch.timeSec - 0.20s
+    // (NEVER snapping backwards to an earlier segment start!)
     for (const ch of customList) {
-      let bestIdx = 0;
-      let bestDist = Infinity;
+      let chosenIdx = -1;
       for (let i = 0; i < videoSegs.length; i++) {
+        if (chapterBySegIndex.has(i)) continue;
         const seg = videoSegs[i];
         const segAudioStart =
           typeof seg.audioSourceStart === 'number'
             ? seg.audioSourceStart
             : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceStart;
-        const dist = Math.abs(segAudioStart - ch.timeSec);
-        if (dist < bestDist && !chapterBySegIndex.has(i)) {
-          bestDist = dist;
-          bestIdx = i;
+        if (segAudioStart >= ch.timeSec - 0.2) {
+          chosenIdx = i;
+          break;
         }
       }
-      if (!chapterBySegIndex.has(bestIdx)) {
-        chapterBySegIndex.set(bestIdx, ch.title.trim());
+      if (chosenIdx === -1) {
+        for (let i = videoSegs.length - 1; i >= 0; i--) {
+          if (!chapterBySegIndex.has(i)) {
+            chosenIdx = i;
+            break;
+          }
+        }
+      }
+      if (chosenIdx >= 0) {
+        chapterBySegIndex.set(chosenIdx, {
+          title: ch.title.trim(),
+          rawTime: ch.timeSec,
+        });
       }
     }
   }
@@ -670,7 +682,7 @@ export function buildStructuredTimeline(
       videoSegs.forEach((seg, idx) => {
         const ci = seg.clipIndex ?? 0;
         if (ci !== lastClip) {
-          chapterBySegIndex.set(idx, '');
+          chapterBySegIndex.set(idx, { title: '' });
           lastClip = ci;
         }
       });
@@ -686,7 +698,7 @@ export function buildStructuredTimeline(
                 ? 3
                 : 2;
       const partStep = totalVideoDur / targetParts;
-      chapterBySegIndex.set(0, '');
+      chapterBySegIndex.set(0, { title: '' });
       let accum = 0;
       let nextBoundary = partStep;
       for (let i = 0; i < videoSegs.length; i++) {
@@ -695,7 +707,7 @@ export function buildStructuredTimeline(
           accum >= nextBoundary &&
           chapterBySegIndex.size < targetParts
         ) {
-          chapterBySegIndex.set(i, '');
+          chapterBySegIndex.set(i, { title: '' });
           nextBoundary += partStep;
         }
         accum += Math.max(0.05, videoSegs[i].sourceEnd - videoSegs[i].sourceStart);
@@ -729,7 +741,8 @@ export function buildStructuredTimeline(
   for (let i = 0; i < videoSegs.length; i++) {
     const seg = videoSegs[i];
     if (chapterBySegIndex.has(i)) {
-      const customTitle = chapterBySegIndex.get(i) ?? '';
+      const chapterInfo = chapterBySegIndex.get(i)!;
+      const customTitle = chapterInfo.title;
       const segAudioStart =
         typeof seg.audioSourceStart === 'number'
           ? seg.audioSourceStart
@@ -754,6 +767,7 @@ export function buildStructuredTimeline(
         energy: 0,
         cardSubtitle: `PART ${partNum}`,
         cardTitle: title,
+        rawChapterTimeSec: chapterInfo.rawTime,
       });
       cursor += chapterDur;
       partCounter++;

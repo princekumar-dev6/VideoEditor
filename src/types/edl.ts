@@ -193,6 +193,8 @@ export interface SpeechSegment {
   cardTitle?: string;
   /** Subtitle / part label (e.g. "PART 01") */
   cardSubtitle?: string;
+  /** Original raw timestamp where user placed this custom chapter (for tooltip reference) */
+  rawChapterTimeSec?: number;
 }
 
 export interface TranscriptWord {

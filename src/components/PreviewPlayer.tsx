@@ -94,6 +94,11 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   const [compareRaw, setCompareRaw] = useState(false);
   const [zoomPickMode, setZoomPickMode] = useState(false);
   const [pickZoomLevel, setPickZoomLevel] = useState<number>(1.75);
+  const [hoverInfo, setHoverInfo] = useState<{
+    percent: number;
+    timeSec: number;
+    label?: string;
+  } | null>(null);
   const compareRawRef = useRef(false);
 
   const videoReady = readyCount >= Math.max(1, videoUrls.length);
@@ -679,12 +684,72 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
 
       {/* Playback Controls Bar */}
       <div className="w-full mt-3 px-4 py-3 rounded-xl bg-zinc-900/90 border border-zinc-800 flex flex-col gap-2">
-        <div className="relative flex items-center">
-          <div className="relative w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+        <div
+          className="relative flex items-center py-1.5"
+          onMouseMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = Math.max(
+              0,
+              Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
+            );
+            const timeSec = ratio * (edl.outputDurationSec || 0);
+            const tolerance = Math.max(1.2, (edl.outputDurationSec || 10) * 0.015);
+
+            // Check if hovering near a Chapter or Zoom Target marker for rich tooltip
+            const nearChapter = edl.segments.find(
+              (s) =>
+                s.kind === 'chapter' &&
+                Math.abs(s.outputStart - timeSec) <= tolerance
+            );
+            const nearZoom = (edl.directorSettings?.zoomTargets ?? []).find(
+              (z) => Math.abs(z.outputStart - timeSec) <= tolerance
+            );
+
+            let label: string | undefined;
+            if (nearChapter) {
+              const rawTag =
+                typeof nearChapter.rawChapterTimeSec === 'number'
+                  ? ` (raw ${formatTime(nearChapter.rawChapterTimeSec)})`
+                  : '';
+              label = `${nearChapter.cardSubtitle}: ${nearChapter.cardTitle}${rawTag}`;
+            } else if (nearZoom) {
+              label = `Zoom ${nearZoom.zoom}x`;
+            }
+
+            setHoverInfo({ percent: ratio * 100, timeSec, label });
+          }}
+          onMouseLeave={() => setHoverInfo(null)}
+        >
+          {/* Floating Hover Timestamp Tooltip */}
+          {hoverInfo && (
+            <div
+              className="absolute -top-9 -translate-x-1/2 px-2.5 py-1 rounded-lg bg-zinc-950/95 border border-zinc-700 text-[11px] font-mono text-white shadow-xl whitespace-nowrap pointer-events-none z-20"
+              style={{
+                left: `${Math.max(5, Math.min(95, hoverInfo.percent))}%`,
+              }}
+            >
+              <span className="font-bold text-violet-300">
+                {formatTime(hoverInfo.timeSec)}
+              </span>
+              {hoverInfo.label && (
+                <span className="ml-1.5 font-sans text-zinc-300">
+                  • {hoverInfo.label}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="relative w-full h-2.5 bg-zinc-800 rounded-full overflow-hidden">
             <div
               className="absolute inset-y-0 left-0 bg-gradient-to-r from-violet-500 to-fuchsia-500 rounded-full"
               style={{ width: `${progressPct}%` }}
             />
+            {hoverInfo && (
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-white/90 pointer-events-none z-10"
+                style={{ left: `${hoverInfo.percent}%` }}
+              />
+            )}
             {edl.segments.map((seg) => {
               const leftPct =
                 edl.outputDurationSec > 0
@@ -700,11 +765,6 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
                       : 'absolute top-0 bottom-0 w-0.5 bg-zinc-950/80'
                   }
                   style={{ left: `${leftPct}%` }}
-                  title={
-                    isChapter
-                      ? `${seg.cardSubtitle}: ${seg.cardTitle}`
-                      : `Cut at ${formatTime(seg.outputStart)}`
-                  }
                 />
               );
             })}
@@ -718,7 +778,6 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
                   key={zt.id}
                   className="absolute top-0 bottom-0 w-1.5 bg-sky-400"
                   style={{ left: `${leftPct}%` }}
-                  title={`Click-to-Zoom ${zt.zoom}x at ${formatTime(zt.outputStart)}`}
                 />
               );
             })}

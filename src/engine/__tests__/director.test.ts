@@ -191,6 +191,36 @@ describe('Resampler & AI Director v1', () => {
     expect(chapters[0].cardTitle).toBe('Intro Part');
     expect(chapters[1].cardTitle).toBe('Midpoint Deep Dive');
     expect(chapters[1].sourceStart).toBeCloseTo(25, 1);
+    expect(chapters[1].rawChapterTimeSec).toBeCloseTo(25, 1);
+  });
+
+  it('snaps custom chapters forward (never backwards to an earlier segment) when placed near a segment end or in a silence gap', () => {
+    const settings = {
+      ...createDefaultDirectorSettings('auto', '16:9'),
+      autoChaptersEnabled: true,
+      customChapters: [
+        { id: 'c1', timeSec: 70.0, title: 'Chapter at 1:10' },
+        { id: 'c2', timeSec: 135.0, title: 'Chapter at 2:15' },
+      ],
+    };
+    const segs: SpeechSegment[] = [
+      // Segment 0 ends at 70.1s (within 0.15s split margin of 70.0s!)
+      { id: 's0', kind: 'video', clipIndex: 0, sourceStart: 0, sourceEnd: 70.1, audioSourceStart: 0, audioSourceEnd: 70.1, outputStart: 0, outputEnd: 70.1, energy: 0.2 },
+      // Silence gap from 70.1..71.0, next speech starts at 71.0
+      { id: 's1', kind: 'video', clipIndex: 0, sourceStart: 71.0, sourceEnd: 134.0, audioSourceStart: 71.0, audioSourceEnd: 134.0, outputStart: 70.1, outputEnd: 133.1, energy: 0.2 },
+      // Silence gap from 134.0..136.0 (chapter at 135.0 falls right inside silence!)
+      { id: 's2', kind: 'video', clipIndex: 0, sourceStart: 136.0, sourceEnd: 180.0, audioSourceStart: 136.0, audioSourceEnd: 180.0, outputStart: 133.1, outputEnd: 177.1, energy: 0.2 },
+    ];
+
+    const timeline = buildStructuredTimeline(segs, null, settings);
+    const chapters = timeline.filter((s) => s.kind === 'chapter');
+    expect(chapters.length).toBe(2);
+    // Must snap forward to s1 (71.0s), NEVER backwards to s0 (0.0s)
+    expect(chapters[0].sourceStart).toBeCloseTo(71.0, 1);
+    expect(chapters[0].rawChapterTimeSec).toBeCloseTo(70.0, 1);
+    // Must snap forward to s2 (136.0s), NEVER backwards to s1 (71.0s)
+    expect(chapters[1].sourceStart).toBeCloseTo(136.0, 1);
+    expect(chapters[1].rawChapterTimeSec).toBeCloseTo(135.0, 1);
   });
 
   it('appends a 3.0s Animated Brand Outro Card block when outroEnabled is true', () => {

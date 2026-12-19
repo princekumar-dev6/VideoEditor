@@ -19,6 +19,10 @@ import {
   ImagePlus,
   BookmarkCheck,
   Monitor,
+  Download,
+  Upload,
+  FileAudio,
+  Loader2,
 } from 'lucide-react';
 import type {
   AspectRatioOption,
@@ -42,6 +46,8 @@ import {
   resizeLogoFileToDataUrl,
 } from '../engine/brandKitStore';
 import { BrandIntroPreview } from './BrandIntroPreview';
+import { extractMonoAudioFromVideo } from '../engine/audioExtractor';
+import { encodeMonoPcmToWavBlob } from '../engine/wavEncoder';
 import { formatTime } from '../engine/edlUtils';
 
 export interface StagedClip {
@@ -64,6 +70,8 @@ interface PreEditStudioProps {
   colorGrade: ColorGradePreset;
   channelBranding: ChannelBranding;
   screenStudio: ScreenStudioSettings;
+  customAudioFile: File | null;
+  onChangeCustomAudioFile: (file: File | null) => void;
   onChangeRanges: (ranges: TrimmedClipRange[]) => void;
   onChangeCustomChapters: (chapters: CustomChapter[]) => void;
   onAddMoreFiles: (files: File[]) => void;
@@ -133,6 +141,8 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
   colorGrade,
   channelBranding,
   screenStudio,
+  customAudioFile,
+  onChangeCustomAudioFile,
   onChangeRanges,
   onChangeCustomChapters,
   onAddMoreFiles,
@@ -151,6 +161,12 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const customAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const [isExtractingWav, setIsExtractingWav] = useState(false);
+  const [scrubberHover, setScrubberHover] = useState<{
+    percent: number;
+    timeSec: number;
+  } | null>(null);
 
   const [selectedRangeId, setSelectedRangeId] = useState<string>(
     ranges[0]?.id ?? ''
@@ -350,6 +366,61 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
     setChapterTitleInput('');
   };
 
+  const handleDownloadSeparatedWav = async () => {
+    if (keptRanges.length === 0 || isExtractingWav) return;
+    setIsExtractingWav(true);
+    try {
+      const neededIndices = Array.from(new Set(keptRanges.map((r) => r.clipIndex)));
+      const extractedByClip = new Map<
+        number,
+        { monoPcm: Float32Array; sampleRate: number }
+      >();
+      let sampleRate = 48000;
+      for (const idx of neededIndices) {
+        const clip = stagedClips[idx];
+        if (!clip) continue;
+        const ext = await extractMonoAudioFromVideo(clip.file);
+        if (extractedByClip.size === 0) sampleRate = ext.sampleRate;
+        extractedByClip.set(idx, ext);
+      }
+
+      let totalSamples = 0;
+      const slices: Float32Array[] = [];
+      for (const r of keptRanges) {
+        const ext = extractedByClip.get(r.clipIndex);
+        if (!ext) continue;
+        const s0 = Math.max(0, Math.floor(r.startSec * ext.sampleRate));
+        const s1 = Math.min(ext.monoPcm.length, Math.floor(r.endSec * ext.sampleRate));
+        const sl = ext.monoPcm.subarray(s0, Math.max(s0, s1));
+        slices.push(sl);
+        totalSamples += sl.length;
+      }
+
+      const combined = new Float32Array(totalSamples);
+      let pos = 0;
+      for (const sl of slices) {
+        combined.set(sl, pos);
+        pos += sl.length;
+      }
+
+      const wavBlob = encodeMonoPcmToWavBlob(combined, sampleRate);
+      const url = URL.createObjectURL(wavBlob);
+      const baseName = (stagedClips[0]?.metadata.fileName ?? 'video').replace(
+        /\.[^.]+$/,
+        ''
+      );
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${baseName}-separated-audio.wav`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } finally {
+      setIsExtractingWav(false);
+    }
+  };
+
   const canSplit =
     Boolean(activeRange) &&
     !activeRange.excluded &&
@@ -421,18 +492,44 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
                 )}
               </button>
 
-              <input
-                type="range"
-                min={activeRange.startSec}
-                max={activeRange.endSec}
-                step={0.05}
-                value={Math.max(
-                  activeRange.startSec,
-                  Math.min(activeRange.endSec, playheadSec)
+              <div
+                className="relative flex-1 flex items-center py-1"
+                onMouseMove={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.max(
+                    0,
+                    Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
+                  );
+                  const t =
+                    activeRange.startSec +
+                    ratio * Math.max(0, activeRange.endSec - activeRange.startSec);
+                  setScrubberHover({ percent: ratio * 100, timeSec: t });
+                }}
+                onMouseLeave={() => setScrubberHover(null)}
+              >
+                {scrubberHover && (
+                  <div
+                    className="absolute -top-8 -translate-x-1/2 px-2 py-0.5 rounded-md bg-zinc-950 border border-zinc-700 font-mono text-[11px] font-bold text-violet-300 shadow-lg pointer-events-none z-20"
+                    style={{
+                      left: `${Math.max(4, Math.min(96, scrubberHover.percent))}%`,
+                    }}
+                  >
+                    {formatTime(scrubberHover.timeSec)}
+                  </div>
                 )}
-                onChange={(e) => handleScrub(parseFloat(e.target.value))}
-                className="flex-1 accent-violet-500 cursor-pointer"
-              />
+                <input
+                  type="range"
+                  min={activeRange.startSec}
+                  max={activeRange.endSec}
+                  step={0.05}
+                  value={Math.max(
+                    activeRange.startSec,
+                    Math.min(activeRange.endSec, playheadSec)
+                  )}
+                  onChange={(e) => handleScrub(parseFloat(e.target.value))}
+                  className="w-full accent-violet-500 cursor-pointer"
+                />
+              </div>
 
               <span className="font-mono text-xs text-zinc-300 shrink-0">
                 {formatTime(playheadSec)} / {formatTime(activeRange.endSec)}
@@ -759,6 +856,75 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
               })}
             </div>
           </div>
+          {/* External Audio Separation: Download .WAV -> Clean Externally -> Re-Upload */}
+          <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                <FileAudio className="w-3.5 h-3.5 text-emerald-400" />
+                Separated Audio (External Clean)
+              </label>
+              <span className="text-[10px] text-zinc-500">
+                Adobe Podcast / Audacity ready
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isExtractingWav || keptRanges.length === 0}
+                onClick={handleDownloadSeparatedWav}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 disabled:opacity-40 transition-colors"
+              >
+                {isExtractingWav ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+                {isExtractingWav ? 'Extracting WAV...' : 'Download Audio (.wav)'}
+              </button>
+
+              <input
+                ref={customAudioInputRef}
+                type="file"
+                accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null;
+                  if (f) onChangeCustomAudioFile(f);
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => customAudioInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-200 transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Re-Upload Cleaned Audio
+              </button>
+            </div>
+
+            {customAudioFile && (
+              <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
+                <span className="text-emerald-200 truncate">
+                  Using clean audio:{' '}
+                  <strong className="font-semibold">
+                    {customAudioFile.name}
+                  </strong>{' '}
+                  (RNNoise bypassed)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeCustomAudioFile(null)}
+                  className="text-emerald-300 hover:text-rose-400 shrink-0"
+                  title="Revert to original video audio"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Screen Studio Mode (Ideal for Screen Recordings) */}
           <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

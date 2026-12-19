@@ -20,7 +20,13 @@ import type {
   VoiceProfile,
 } from '../types/edl';
 import { extractMonoAudioFromVideo } from './audioExtractor';
-import { detectSpeechSegments, spliceEditedAudio } from './audioDsp';
+import {
+  applyCompressionAndNormalize,
+  applyStudioVoiceEnhancement,
+  detectSpeechSegments,
+  runAudioAndEdlPipeline,
+  spliceEditedAudio,
+} from './audioDsp';
 import { applyDirectorToEdl } from './aiDirector';
 import { mixVoiceWithAudioLibrary } from './audioLibrary';
 import { interpretUserFeedback } from './feedbackEngine';
@@ -60,6 +66,10 @@ export interface ProcessVideoOptions {
   colorGrade: ColorGradePreset;
   channelBranding: ChannelBranding;
   screenStudio?: ScreenStudioSettings;
+  /** Optional externally cleaned audio file uploaded by user (.wav/.mp3/.m4a) */
+  customAudioFile?: File | null;
+  /** Skip RNNoise when user already cleaned audio externally (e.g., Adobe Podcast) */
+  skipDenoiseForCustomAudio?: boolean;
   /** Optional split/trimmed ranges from Pre-Edit Studio */
   keptRanges?: TrimmedClipRange[];
   /** Optional pre-inspected clip metadatas + URLs from Pre-Edit Studio */
@@ -358,64 +368,133 @@ export async function processRawVideos(
       : files.map((f) => URL.createObjectURL(f));
 
   try {
-    onProgress({
-      stage: 'extracting_audio',
-      percent: 16,
-      message: `Extracting audio for ${keptRanges.length} kept part(s) locally...`,
-    });
-
-    // Extract each needed source clip's audio once
-    const neededClipIndices = Array.from(
-      new Set(keptRanges.map((r) => r.clipIndex))
-    );
-    const extractedByClip = new Map<
-      number,
-      { monoPcm: Float32Array; sampleRate: number }
-    >();
+    let rawMonoPcm: Float32Array;
     let targetSampleRate = 48000;
-
-    for (const clipIdx of neededClipIndices) {
-      const ext = await extractMonoAudioFromVideo(files[clipIdx]);
-      if (extractedByClip.size === 0) targetSampleRate = ext.sampleRate;
-      extractedByClip.set(clipIdx, ext);
-    }
-
-    // Concatenate ONLY the kept split ranges into rawMonoPcm
-    let totalSamples = 0;
-    const rangeSlices: Float32Array[] = [];
-    for (const r of keptRanges) {
-      const ext = extractedByClip.get(r.clipIndex)!;
-      const s0 = Math.max(0, Math.floor(r.startSec * ext.sampleRate));
-      const s1 = Math.min(ext.monoPcm.length, Math.floor(r.endSec * ext.sampleRate));
-      const slice = ext.monoPcm.subarray(s0, Math.max(s0, s1));
-      rangeSlices.push(slice);
-      totalSamples += slice.length;
-    }
-
-    const rawMonoPcm = new Float32Array(totalSamples);
     const rangeAudioOffsetsSec: number[] = [];
-    let sampleCursor = 0;
-    for (const slice of rangeSlices) {
-      rangeAudioOffsetsSec.push(sampleCursor / targetSampleRate);
-      rawMonoPcm.set(slice, sampleCursor);
-      sampleCursor += slice.length;
+
+    if (options.customAudioFile) {
+      onProgress({
+        stage: 'extracting_audio',
+        percent: 16,
+        message: `Loading your uploaded clean audio (${options.customAudioFile.name})...`,
+      });
+      const customExt = await extractMonoAudioFromVideo(options.customAudioFile);
+      targetSampleRate = customExt.sampleRate;
+      const expectedSamples = Math.max(
+        1,
+        Math.round(totalKeptDurationSec * targetSampleRate)
+      );
+      rawMonoPcm = new Float32Array(expectedSamples);
+      rawMonoPcm.set(
+        customExt.monoPcm.subarray(0, Math.min(expectedSamples, customExt.monoPcm.length)),
+        0
+      );
+      let cursorSec = 0;
+      for (const r of keptRanges) {
+        rangeAudioOffsetsSec.push(cursorSec);
+        cursorSec += Math.max(0, r.endSec - r.startSec);
+      }
+    } else {
+      onProgress({
+        stage: 'extracting_audio',
+        percent: 16,
+        message: `Extracting audio for ${keptRanges.length} kept part(s) locally...`,
+      });
+
+      const neededClipIndices = Array.from(
+        new Set(keptRanges.map((r) => r.clipIndex))
+      );
+      const extractedByClip = new Map<
+        number,
+        { monoPcm: Float32Array; sampleRate: number }
+      >();
+
+      for (const clipIdx of neededClipIndices) {
+        const ext = await extractMonoAudioFromVideo(files[clipIdx]);
+        if (extractedByClip.size === 0) targetSampleRate = ext.sampleRate;
+        extractedByClip.set(clipIdx, ext);
+      }
+
+      let totalSamples = 0;
+      const rangeSlices: Float32Array[] = [];
+      for (const r of keptRanges) {
+        const ext = extractedByClip.get(r.clipIndex)!;
+        const s0 = Math.max(0, Math.floor(r.startSec * ext.sampleRate));
+        const s1 = Math.min(
+          ext.monoPcm.length,
+          Math.floor(r.endSec * ext.sampleRate)
+        );
+        const slice = ext.monoPcm.subarray(s0, Math.max(s0, s1));
+        rangeSlices.push(slice);
+        totalSamples += slice.length;
+      }
+
+      rawMonoPcm = new Float32Array(totalSamples);
+      let sampleCursor = 0;
+      for (const slice of rangeSlices) {
+        rangeAudioOffsetsSec.push(sampleCursor / targetSampleRate);
+        rawMonoPcm.set(slice, sampleCursor);
+        sampleCursor += slice.length;
+      }
     }
 
-    const workerResult = await runAudioWorker(
-      rawMonoPcm,
-      {
-        sampleRate: targetSampleRate,
-        vibe: options.vibe,
-        aspectRatio: options.aspectRatio,
-        sourceDurationSec: totalKeptDurationSec,
-        voiceProfile: options.voiceProfile,
-      },
-      onProgress
-    );
+    let cleanedPcm: Float32Array;
+    let baseWorkerEdl: EditDecisionList;
+
+    if (options.customAudioFile && options.skipDenoiseForCustomAudio !== false) {
+      onProgress({
+        stage: 'cleaning_audio',
+        percent: 42,
+        message: 'Applying loudness leveling to your uploaded clean audio...',
+      });
+      const voiced =
+        options.voiceProfile !== 'natural-clean'
+          ? applyStudioVoiceEnhancement(
+              rawMonoPcm,
+              targetSampleRate,
+              options.voiceProfile
+            )
+          : rawMonoPcm;
+      const norm = applyCompressionAndNormalize(voiced, -14);
+      cleanedPcm = norm.output;
+      baseWorkerEdl = {
+        ...runAudioAndEdlPipeline(new Float32Array(0), {
+          sampleRate: targetSampleRate,
+          vibe: options.vibe,
+          aspectRatio: options.aspectRatio,
+          sourceDurationSec: totalKeptDurationSec,
+          voiceProfile: options.voiceProfile,
+        }).edl,
+        audioStats: {
+          noiseFloorDb: -60,
+          noiseReductionDb: 0,
+          originalLufs: norm.originalLufs,
+          targetLufs: -14,
+          gainAppliedDb: norm.gainAppliedDb,
+          silencesRemovedCount: 0,
+          timeSavedSec: 0,
+          peakAmplitude: norm.peakAmplitude,
+        },
+      };
+    } else {
+      const workerResult = await runAudioWorker(
+        rawMonoPcm,
+        {
+          sampleRate: targetSampleRate,
+          vibe: options.vibe,
+          aspectRatio: options.aspectRatio,
+          sourceDurationSec: totalKeptDurationSec,
+          voiceProfile: options.voiceProfile,
+        },
+        onProgress
+      );
+      cleanedPcm = workerResult.cleanedPcm;
+      baseWorkerEdl = workerResult.edl;
+    }
 
     const { segments: rawBaseVideoSegments, silencesRemovedCount } =
       buildPerRangeVideoSegments(
-        workerResult.cleanedPcm,
+        cleanedPcm,
         targetSampleRate,
         keptRanges,
         rangeAudioOffsetsSec,
@@ -427,7 +506,10 @@ export async function processRawVideos(
     let transcriptionWarning: string | undefined;
 
     if (options.captionsEnabled) {
-      const transcriptCacheKey = `${metadata.id}-transcript-${options.languageMode}.json`;
+      const customTag = options.customAudioFile
+        ? `-${options.customAudioFile.name}-${options.customAudioFile.size}`
+        : '';
+      const transcriptCacheKey = `${metadata.id}${customTag}-transcript-${options.languageMode}.json`;
       transcript = await opfsCache.readJson<TranscriptData>(transcriptCacheKey);
       if (transcript && transcript.words.length === 0) {
         transcript = null;
@@ -440,10 +522,7 @@ export async function processRawVideos(
             percent: 54,
             message: 'Preparing local Whisper speech model...',
           });
-          const audio16k = resampleTo16kHz(
-            workerResult.cleanedPcm,
-            targetSampleRate
-          );
+          const audio16k = resampleTo16kHz(cleanedPcm, targetSampleRate);
           transcript = await runWhisperWorker(
             audio16k,
             options.languageMode,
@@ -510,10 +589,10 @@ export async function processRawVideos(
     );
 
     const baseEdl: EditDecisionList = {
-      ...workerResult.edl,
+      ...baseWorkerEdl,
       segments: baseVideoSegments,
       audioStats: {
-        ...workerResult.edl.audioStats,
+        ...baseWorkerEdl.audioStats,
         silencesRemovedCount,
         fillersRemovedCount: cleanedTakes.fillersRemovedCount,
         retakesRemovedCount: cleanedTakes.retakesRemovedCount,
@@ -538,7 +617,7 @@ export async function processRawVideos(
     });
 
     const voiceEditedPcm = spliceEditedAudio(
-      workerResult.cleanedPcm,
+      cleanedPcm,
       targetSampleRate,
       directedEdl.segments
     );
@@ -570,7 +649,7 @@ export async function processRawVideos(
       rangeAudioOffsetsSec,
       sampleRate: targetSampleRate,
       rawPcm: rawMonoPcm,
-      cleanedPcm: workerResult.cleanedPcm,
+      cleanedPcm,
       rawBaseVideoSegments,
       baseVideoSegments,
       voiceEditedPcm,
