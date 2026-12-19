@@ -54,17 +54,6 @@ export function saveBrandKit(branding: ChannelBranding): void {
   }
 }
 
-export function clearSavedBrandKit(): ChannelBranding {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(BRAND_KIT_STORAGE_KEY);
-    }
-  } catch {
-    // ignore
-  }
-  return { ...DEFAULT_BRAND_KIT };
-}
-
 /**
  * Resizes an uploaded logo image file to <= 256x256 PNG data URL
  * so it stores cleanly in localStorage and renders fast on Canvas.

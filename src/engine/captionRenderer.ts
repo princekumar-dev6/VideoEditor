@@ -5,20 +5,39 @@ import type {
 } from '../types/edl';
 
 /**
- * Finds the active CaptionPhrase at the given edited output timestamp.
+ * Finds the active CaptionPhrase at the given edited output timestamp
+ * using O(log N) binary search for fast 60fps playback & long-video export.
  */
 export function findActiveCaptionPhrase(
   captions: CaptionPhrase[],
   outputTimeSec: number
 ): CaptionPhrase | null {
-  for (let i = 0; i < captions.length; i++) {
-    const phrase = captions[i];
-    if (outputTimeSec >= phrase.outputStart && outputTimeSec <= phrase.outputEnd) {
+  let lo = 0;
+  let hi = captions.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const phrase = captions[mid];
+    if (outputTimeSec < phrase.outputStart) {
+      hi = mid - 1;
+    } else if (outputTimeSec > phrase.outputEnd) {
+      lo = mid + 1;
+    } else {
       return phrase;
     }
   }
   return null;
 }
+
+interface CachedCaptionLayout {
+  fontSize: number;
+  fontString: string;
+  displayTexts: string[];
+  widths: number[];
+  spaceW: number;
+  totalW: number;
+}
+
+const captionLayoutCache = new Map<string, CachedCaptionLayout>();
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -92,34 +111,54 @@ export function renderAnimatedCaptions(
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
-  // Fit font size if phrase is slightly wider than safe zone
-  let activeFontSize = fontSize;
-  const displayTexts = phrase.words.map((w) =>
-    isUppercase ? w.text.toUpperCase() : w.text
-  );
+  // Fit font size if phrase is slightly wider than safe zone (cached per phrase/style/size)
+  const textKey = phrase.words.map((w) => w.text).join(' ');
+  const layoutKey = `${phrase.id}|${textKey}|${style}|${fontSize}|${Math.round(maxLineWidth)}`;
+  let cachedLayout = captionLayoutCache.get(layoutKey);
 
-  const measureLine = (size: number) => {
-    ctx.font = `${fontWeight} ${size}px "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    // Generous inter-word gap so thick strokes & active-word pop scale never collide
-    const baseSpace = ctx.measureText(' ').width;
-    const spaceW =
-      style === 'bold-pop' || style === 'neon-glow'
-        ? Math.max(baseSpace * 1.85, size * 0.38)
-        : Math.max(baseSpace * 1.45, size * 0.3);
-    const widths = displayTexts.map((t) => ctx.measureText(t).width);
-    const totalW =
-      widths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, widths.length - 1);
-    return { widths, spaceW, totalW };
-  };
-
-  let layout = measureLine(activeFontSize);
-  if (layout.totalW > maxLineWidth && layout.totalW > 0) {
-    activeFontSize = Math.max(
-      18,
-      Math.floor(activeFontSize * (maxLineWidth / layout.totalW))
+  if (!cachedLayout) {
+    const displayTexts = phrase.words.map((w) =>
+      isUppercase ? w.text.toUpperCase() : w.text
     );
-    layout = measureLine(activeFontSize);
+
+    const measureLine = (size: number) => {
+      const fontString = `${fontWeight} ${size}px "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.font = fontString;
+      // Generous inter-word gap so thick strokes & active-word pop scale never collide
+      const baseSpace = ctx.measureText(' ').width;
+      const spaceW =
+        style === 'bold-pop' || style === 'neon-glow'
+          ? Math.max(baseSpace * 1.85, size * 0.38)
+          : Math.max(baseSpace * 1.45, size * 0.3);
+      const widths = displayTexts.map((t) => ctx.measureText(t).width);
+      const totalW =
+        widths.reduce((a, b) => a + b, 0) +
+        spaceW * Math.max(0, widths.length - 1);
+      return { fontSize: size, fontString, displayTexts, widths, spaceW, totalW };
+    };
+
+    let measured = measureLine(fontSize);
+    if (measured.totalW > maxLineWidth && measured.totalW > 0) {
+      const shrunk = Math.max(
+        18,
+        Math.floor(fontSize * (maxLineWidth / measured.totalW))
+      );
+      measured = measureLine(shrunk);
+    }
+
+    if (captionLayoutCache.size >= 48) {
+      const oldest = captionLayoutCache.keys().next().value;
+      if (oldest) captionLayoutCache.delete(oldest);
+    }
+    captionLayoutCache.set(layoutKey, measured);
+    cachedLayout = measured;
+  } else {
+    ctx.font = cachedLayout.fontString;
   }
+
+  const activeFontSize = cachedLayout.fontSize;
+  const displayTexts = cachedLayout.displayTexts;
+  const layout = cachedLayout;
 
   const startX = -layout.totalW / 2;
 

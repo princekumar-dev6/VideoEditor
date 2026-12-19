@@ -12,38 +12,44 @@ export interface TimelinePoint {
 }
 
 /**
- * Maps an edited output timestamp (seconds) to the corresponding source video timestamp.
+ * Maps an edited output timestamp (seconds) to the corresponding source video timestamp
+ * using O(log N) binary search for fast 60fps playback & long-video export.
  */
 export function mapOutputTimeToSource(
   edl: EditDecisionList,
   outputTimeSec: number
 ): TimelinePoint | null {
   const { segments } = edl;
-  if (segments.length === 0) return null;
+  const count = segments.length;
+  if (count === 0) return null;
 
   const clamped = Math.max(0, Math.min(outputTimeSec, edl.outputDurationSec));
 
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i];
-    const isLast = i === segments.length - 1;
-    if (clamped >= seg.outputStart && (clamped < seg.outputEnd || isLast)) {
-      const offset = Math.max(0, clamped - seg.outputStart);
-      const duration = Math.max(0.001, seg.outputEnd - seg.outputStart);
-      return {
-        segmentIndex: i,
-        segment: seg,
-        sourceTime: Math.min(seg.sourceEnd, seg.sourceStart + offset),
-        segmentProgress: Math.min(1, offset / duration),
-      };
+  let lo = 0;
+  let hi = count - 1;
+  let matchedIdx = count - 1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const seg = segments[mid];
+    if (clamped < seg.outputStart) {
+      hi = mid - 1;
+    } else if (clamped >= seg.outputEnd && mid < count - 1) {
+      lo = mid + 1;
+    } else {
+      matchedIdx = mid;
+      break;
     }
   }
 
-  const last = segments[segments.length - 1];
+  const seg = segments[matchedIdx];
+  const offset = Math.max(0, clamped - seg.outputStart);
+  const duration = Math.max(0.001, seg.outputEnd - seg.outputStart);
   return {
-    segmentIndex: segments.length - 1,
-    segment: last,
-    sourceTime: last.sourceEnd,
-    segmentProgress: 1,
+    segmentIndex: matchedIdx,
+    segment: seg,
+    sourceTime: Math.min(seg.sourceEnd, seg.sourceStart + offset),
+    segmentProgress: Math.min(1, offset / duration),
   };
 }
 

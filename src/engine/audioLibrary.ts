@@ -29,15 +29,23 @@ function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
+const TWO_PI = Math.PI * 2;
+const musicLoopCache = new Map<string, Float32Array>();
+const sfxPcmCache = new Map<string, Float32Array>();
+
 /**
- * Generates a seamlessly looping 4-bar musical bed for the chosen mood.
- * Loop synthesis keeps 5-minute video mixing under ~30ms!
+ * Generates (and caches) a seamlessly looping 4-bar musical bed for the chosen mood.
+ * Precomputes chord frequencies outside the sample loop for near-instant synthesis.
  */
 export function synthesizeMusicLoop(
   mood: MusicMood,
   sampleRate: number
 ): Float32Array {
   if (mood === 'none') return new Float32Array(0);
+
+  const cacheKey = `${mood}:${sampleRate}`;
+  const cached = musicLoopCache.get(cacheKey);
+  if (cached) return cached;
 
   const meta =
     AUDIO_LIBRARY_TRACKS.find((t) => t.id === mood) ?? AUDIO_LIBRARY_TRACKS[1];
@@ -85,63 +93,74 @@ export function synthesizeMusicLoop(
   const chords = chordsByMood[mood];
   const barSamples = Math.floor(barSec * sampleRate);
   const beatSamples = Math.floor(beatSec * sampleRate);
+  const invSampleRate = 1 / sampleRate;
+  const attackTime = mood === 'cinematic' ? 0.6 : 0.08;
+  const hasDecay = mood === 'lofi' || mood === 'corporate';
+  const hasPluck = mood === 'upbeat' || mood === 'tech';
+  const hasPerc = mood !== 'cinematic';
+  const eighthSec = beatSec / 2;
+  const pluckDecay = mood === 'tech' ? 14 : 10;
+  const kickGain = mood === 'upbeat' ? 0.2 : 0.12;
+  const twoBeatSamples = beatSamples * 2;
+  const halfBeatSamples = Math.floor(beatSamples / 2);
 
   for (let bar = 0; bar < 4; bar++) {
     const chord = chords[bar];
+    const chordLen = chord.length;
+    const invChordLen = 1 / chordLen;
+    // Precompute angular frequencies (rad/sec) once per bar instead of per sample
+    const chordRad = chord.map((m) => TWO_PI * midiToHz(m));
+    const pluckRad = hasPluck
+      ? chord.map((m) => TWO_PI * midiToHz(m + 12))
+      : null;
+
     const barStart = bar * barSamples;
     const barEnd = Math.min(totalSamples, barStart + barSamples);
 
     for (let i = barStart; i < barEnd; i++) {
-      const localSec = (i - barStart) / sampleRate;
-      const t = i / sampleRate;
+      const rel = i - barStart;
+      const localSec = rel * invSampleRate;
+      const t = i * invSampleRate;
 
       // Smooth chord pad / electric piano envelope per bar
-      const attack = Math.min(1, localSec / (mood === 'cinematic' ? 0.6 : 0.08));
+      const attack = Math.min(1, localSec / attackTime);
       const release = Math.min(1, (barSec - localSec) / 0.25);
-      const decay =
-        mood === 'lofi' || mood === 'corporate'
-          ? Math.exp(-localSec * 0.45)
-          : 1.0;
+      const decay = hasDecay ? Math.exp(-localSec * 0.45) : 1.0;
       const env = attack * release * decay;
 
       let chordSample = 0;
-      for (let n = 0; n < chord.length; n++) {
-        const hz = midiToHz(chord[n]);
+      for (let n = 0; n < chordLen; n++) {
+        const phase = chordRad[n] * t;
         // Warm fundamental + gentle 2nd harmonic
-        chordSample +=
-          Math.sin(2 * Math.PI * hz * t) * 0.72 +
-          Math.sin(2 * Math.PI * hz * 2 * t) * 0.14;
+        chordSample += Math.sin(phase) * 0.72 + Math.sin(phase * 2) * 0.14;
       }
-      chordSample = (chordSample / chord.length) * env * 0.26;
+      chordSample = chordSample * invChordLen * env * 0.26;
 
       // Subtle rhythmic pulse / arpeggio for upbeat & tech
       let pluckSample = 0;
-      if (mood === 'upbeat' || mood === 'tech') {
-        const eighthSec = beatSec / 2;
+      if (pluckRad) {
         const stepIdx = Math.floor(localSec / eighthSec);
         const stepLocal = localSec - stepIdx * eighthSec;
-        const noteHz = midiToHz(chord[stepIdx % chord.length] + 12);
-        const pluckEnv = Math.exp(-stepLocal * (mood === 'tech' ? 14 : 10));
-        pluckSample = Math.sin(2 * Math.PI * noteHz * t) * pluckEnv * 0.09;
+        const pluckEnv = Math.exp(-stepLocal * pluckDecay);
+        pluckSample =
+          Math.sin(pluckRad[stepIdx % chordLen] * t) * pluckEnv * 0.09;
       }
 
       // Soft muted kick on beats 1 and 3 (skip on cinematic)
       let percSample = 0;
-      if (mood !== 'cinematic') {
-        const beatPos = (i - barStart) % (beatSamples * 2);
-        const beatLocalSec = beatPos / sampleRate;
+      if (hasPerc) {
+        const beatPos = rel % twoBeatSamples;
+        const beatLocalSec = beatPos * invSampleRate;
         if (beatLocalSec < 0.14) {
           const kickFreq = 95 * Math.exp(-beatLocalSec * 22) + 42;
           const kickEnv = Math.exp(-beatLocalSec * 18);
           percSample +=
-            Math.sin(2 * Math.PI * kickFreq * beatLocalSec) *
-            kickEnv *
-            (mood === 'upbeat' ? 0.2 : 0.12);
+            Math.sin(TWO_PI * kickFreq * beatLocalSec) * kickEnv * kickGain;
         }
 
         // Gentle brushed off-beat hi-hat
-        const offBeatPos = (i - barStart + Math.floor(beatSamples / 2)) % beatSamples;
-        const offSec = offBeatPos / sampleRate;
+        const offBeatPos = (rel + halfBeatSamples) % beatSamples;
+        const offSec = offBeatPos * invSampleRate;
         if (offSec < 0.03) {
           const hatEnv = Math.exp(-offSec * 90);
           percSample += (rand() * 2 - 1) * hatEnv * 0.025;
@@ -160,46 +179,52 @@ export function synthesizeMusicLoop(
     out[i] = prev;
   }
 
+  // Keep cache bounded to 6 moods
+  if (musicLoopCache.size >= 6) {
+    const oldest = musicLoopCache.keys().next().value;
+    if (oldest) musicLoopCache.delete(oldest);
+  }
+  musicLoopCache.set(cacheKey, out);
   return out;
 }
 
 /**
- * Generates crisp procedural studio SFX PCM.
+ * Generates (and caches) crisp procedural studio SFX PCM.
  */
 export function synthesizeSfx(type: SfxType, sampleRate: number): Float32Array {
+  const cacheKey = `${type}:${sampleRate}`;
+  const cached = sfxPcmCache.get(cacheKey);
+  if (cached) return cached;
+
   const rand = createPrng(99 + type.length * 7);
+  let out: Float32Array;
 
   if (type === 'pop') {
     const len = Math.floor(sampleRate * 0.085);
-    const out = new Float32Array(len);
+    out = new Float32Array(len);
     for (let i = 0; i < len; i++) {
       const t = i / sampleRate;
       const freq = 580 * Math.exp(-t * 28) + 180;
-      const env = Math.sin(Math.min(1, t / 0.008) * (Math.PI / 2)) * Math.exp(-t * 36);
-      out[i] = Math.sin(2 * Math.PI * freq * t) * env * 0.45;
+      const env =
+        Math.sin(Math.min(1, t / 0.008) * (Math.PI / 2)) * Math.exp(-t * 36);
+      out[i] = Math.sin(TWO_PI * freq * t) * env * 0.45;
     }
-    return out;
-  }
-
-  if (type === 'ding') {
+  } else if (type === 'ding') {
     const len = Math.floor(sampleRate * 0.36);
-    const out = new Float32Array(len);
+    out = new Float32Array(len);
     for (let i = 0; i < len; i++) {
       const t = i / sampleRate;
       const env = Math.min(1, t / 0.006) * Math.exp(-t * 9);
       out[i] =
-        (Math.sin(2 * Math.PI * 1046.5 * t) * 0.6 +
-          Math.sin(2 * Math.PI * 1568.0 * t) * 0.28 +
-          Math.sin(2 * Math.PI * 2093.0 * t) * 0.12) *
+        (Math.sin(TWO_PI * 1046.5 * t) * 0.6 +
+          Math.sin(TWO_PI * 1568.0 * t) * 0.28 +
+          Math.sin(TWO_PI * 2093.0 * t) * 0.12) *
         env *
         0.3;
     }
-    return out;
-  }
-
-  if (type === 'riser') {
+  } else if (type === 'riser') {
     const len = Math.floor(sampleRate * 0.42);
-    const out = new Float32Array(len);
+    out = new Float32Array(len);
     let lp = 0;
     for (let i = 0; i < len; i++) {
       const u = i / len;
@@ -207,24 +232,25 @@ export function synthesizeSfx(type: SfxType, sampleRate: number): Float32Array {
       const noise = rand() * 2 - 1;
       const alpha = 0.04 + u * 0.35;
       lp += alpha * (noise - lp);
-      const tone = Math.sin(2 * Math.PI * (220 + u * 440) * (i / sampleRate));
+      const tone = Math.sin(TWO_PI * (220 + u * 440) * (i / sampleRate));
       out[i] = (lp * 0.55 + tone * 0.25) * env * 0.32;
     }
-    return out;
+  } else {
+    // 'whoosh'
+    const len = Math.floor(sampleRate * 0.28);
+    out = new Float32Array(len);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const u = i / len;
+      const bell = Math.sin(Math.PI * u);
+      const noise = rand() * 2 - 1;
+      const alpha = 0.05 + bell * 0.3;
+      lp += alpha * (noise - lp);
+      out[i] = lp * bell * 0.42;
+    }
   }
 
-  // 'whoosh'
-  const len = Math.floor(sampleRate * 0.28);
-  const out = new Float32Array(len);
-  let lp = 0;
-  for (let i = 0; i < len; i++) {
-    const u = i / len;
-    const bell = Math.sin(Math.PI * u);
-    const noise = rand() * 2 - 1;
-    const alpha = 0.05 + bell * 0.3;
-    lp += alpha * (noise - lp);
-    out[i] = lp * bell * 0.42;
-  }
+  sfxPcmCache.set(cacheKey, out);
   return out;
 }
 
@@ -257,11 +283,16 @@ export function mixVoiceWithAudioLibrary(
       const duckAttack = 0.35; // duck quickly when speaker starts
       const duckRelease = 0.08; // swell gently back during pauses
 
+      const loopLen = loop.length;
+      const fadeOutStart = voicePcm.length - fadeOutSamples;
+      let loopIdx = 0;
+
       for (let start = 0; start < voicePcm.length; start += blockSize) {
         const end = Math.min(voicePcm.length, start + blockSize);
         let sumSq = 0;
         for (let i = start; i < end; i++) {
-          sumSq += voicePcm[i] * voicePcm[i];
+          const s = voicePcm[i];
+          sumSq += s * s;
         }
         const rms = Math.sqrt(sumSq / Math.max(1, end - start));
 
@@ -269,16 +300,18 @@ export function mixVoiceWithAudioLibrary(
         const targetDuck = rms > 0.018 ? 0.22 : 1.0;
         const coeff = targetDuck < duckGain ? duckAttack : duckRelease;
         duckGain += coeff * (targetDuck - duckGain);
+        const blockGain = clampedVol * duckGain;
 
         for (let i = start; i < end; i++) {
-          let edgeFade = 1.0;
+          let gain = blockGain;
           if (i < fadeInSamples) {
-            edgeFade = i / fadeInSamples;
-          } else if (i > voicePcm.length - fadeOutSamples) {
-            edgeFade = (voicePcm.length - i) / fadeOutSamples;
+            gain *= i / fadeInSamples;
+          } else if (i > fadeOutStart) {
+            gain *= (voicePcm.length - i) / fadeOutSamples;
           }
-          const musicSample = loop[i % loop.length];
-          out[i] += musicSample * clampedVol * duckGain * edgeFade;
+          out[i] += loop[loopIdx] * gain;
+          loopIdx++;
+          if (loopIdx >= loopLen) loopIdx = 0;
         }
       }
     }

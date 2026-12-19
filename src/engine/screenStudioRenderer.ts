@@ -174,29 +174,26 @@ export function computeScreenStudioWindowRect(
   };
 }
 
-function drawWallpaperBackground(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  style: WallpaperStyle,
-  source: CanvasImageSource,
-  sourceWidth: number,
-  sourceHeight: number,
+// Cache static gradient wallpapers onto offscreen canvases (eliminates 3x full-screen gradient fills per frame)
+const wallpaperCanvasCache = new Map<string, HTMLCanvasElement>();
+
+function getOrBuildGradientWallpaper(
+  style: Exclude<WallpaperStyle, 'blurred-video'>,
   width: number,
   height: number
-): void {
-  if (style === 'blurred-video') {
-    ctx.save();
-    ctx.filter = 'blur(36px) brightness(0.62) saturate(1.25)';
-    const cover = computeFocusCropRect(sourceWidth, sourceHeight, width, height, 1.15);
-    ctx.drawImage(source, cover.dx, cover.dy, cover.drawW, cover.drawH);
-    ctx.filter = 'none';
-    ctx.fillStyle = 'rgba(9, 9, 15, 0.28)';
-    ctx.fillRect(0, 0, width, height);
-    ctx.restore();
-    return;
-  }
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const key = `${style}:${width}x${height}`;
+  const cached = wallpaperCanvasCache.get(key);
+  if (cached) return cached;
 
-  ctx.save();
-  const baseGrad = ctx.createLinearGradient(0, 0, width, height);
+  const off = document.createElement('canvas');
+  off.width = width;
+  off.height = height;
+  const octx = off.getContext('2d', { alpha: false });
+  if (!octx) return null;
+
+  const baseGrad = octx.createLinearGradient(0, 0, width, height);
   let orb1Color = 'rgba(192, 132, 252, 0.45)';
   let orb2Color = 'rgba(244, 114, 182, 0.4)';
 
@@ -239,11 +236,10 @@ function drawWallpaperBackground(
       break;
   }
 
-  ctx.fillStyle = baseGrad;
-  ctx.fillRect(0, 0, width, height);
+  octx.fillStyle = baseGrad;
+  octx.fillRect(0, 0, width, height);
 
-  // Mesh ambient glow orbs for Apple-style wallpaper depth
-  const orb1 = ctx.createRadialGradient(
+  const orb1 = octx.createRadialGradient(
     width * 0.2,
     height * 0.22,
     10,
@@ -253,10 +249,10 @@ function drawWallpaperBackground(
   );
   orb1.addColorStop(0, orb1Color);
   orb1.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = orb1;
-  ctx.fillRect(0, 0, width, height);
+  octx.fillStyle = orb1;
+  octx.fillRect(0, 0, width, height);
 
-  const orb2 = ctx.createRadialGradient(
+  const orb2 = octx.createRadialGradient(
     width * 0.82,
     height * 0.78,
     10,
@@ -266,10 +262,46 @@ function drawWallpaperBackground(
   );
   orb2.addColorStop(0, orb2Color);
   orb2.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = orb2;
-  ctx.fillRect(0, 0, width, height);
+  octx.fillStyle = orb2;
+  octx.fillRect(0, 0, width, height);
 
-  ctx.restore();
+  if (wallpaperCanvasCache.size >= 4) {
+    const oldest = wallpaperCanvasCache.keys().next().value;
+    if (oldest) wallpaperCanvasCache.delete(oldest);
+  }
+  wallpaperCanvasCache.set(key, off);
+  return off;
+}
+
+function drawWallpaperBackground(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  style: WallpaperStyle,
+  source: CanvasImageSource,
+  sourceWidth: number,
+  sourceHeight: number,
+  width: number,
+  height: number
+): void {
+  if (style === 'blurred-video') {
+    ctx.save();
+    ctx.filter = 'blur(36px) brightness(0.62) saturate(1.25)';
+    const cover = computeFocusCropRect(sourceWidth, sourceHeight, width, height, 1.15);
+    ctx.drawImage(source, cover.dx, cover.dy, cover.drawW, cover.drawH);
+    ctx.filter = 'none';
+    ctx.fillStyle = 'rgba(9, 9, 15, 0.28)';
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+    return;
+  }
+
+  const cached = getOrBuildGradientWallpaper(style, width, height);
+  if (cached) {
+    ctx.drawImage(cached, 0, 0);
+    return;
+  }
+
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(0, 0, width, height);
 }
 
 /**
@@ -370,7 +402,7 @@ export function drawScreenStudioFrame(
     focusY
   );
 
-  ctx.filter = colorFilter;
+  if (colorFilter !== 'none') ctx.filter = colorFilter;
   ctx.drawImage(
     source,
     rect.x + crop.dx,
@@ -378,7 +410,7 @@ export function drawScreenStudioFrame(
     crop.drawW,
     crop.drawH
   );
-  ctx.filter = 'none';
+  if (colorFilter !== 'none') ctx.filter = 'none';
   ctx.restore();
   ctx.restore();
 

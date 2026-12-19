@@ -334,7 +334,7 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
             colorFilter
           );
         } else {
-          ctx.filter = colorFilter;
+          if (colorFilter !== 'none') ctx.filter = colorFilter;
           drawCompositedFrame(
             ctx,
             vid,
@@ -346,7 +346,7 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
             camera.focusX,
             camera.focusY
           );
-          ctx.filter = 'none';
+          if (colorFilter !== 'none') ctx.filter = 'none';
         }
 
         // Seek any active video B-Roll cue before compositing

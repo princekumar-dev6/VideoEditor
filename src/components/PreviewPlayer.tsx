@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   Play,
   Pause,
@@ -86,6 +86,8 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   const lastSegmentIdxRef = useRef<number>(-1);
   const activeClipIdxRef = useRef<number>(-1);
   const isPlayingRef = useRef<boolean>(false);
+  const currentTimeRef = useRef<number>(0);
+  const lastUiSyncMsRef = useRef<number>(0);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -107,14 +109,18 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     compareRawRef.current = compareRaw;
   }, [compareRaw]);
 
-  const outputDims = computeOutputDimensions(
-    metadata.width,
-    metadata.height,
-    edl.aspectRatio,
-    720
+  const outputDims = useMemo(
+    () =>
+      computeOutputDimensions(
+        metadata.width,
+        metadata.height,
+        edl.aspectRatio,
+        720
+      ),
+    [metadata.width, metadata.height, edl.aspectRatio]
   );
 
-  // Build Web Audio buffers (enhanced+mixed AND raw uncleaned for A/B comparison)
+  // Build Web Audio buffer for enhanced+mixed audio; raw A/B buffer is built lazily on first toggle
   useEffect(() => {
     const AudioCtx =
       window.AudioContext ||
@@ -127,17 +133,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     audioCtxRef.current = ctx;
     gainNodeRef.current = gain;
     audioBufferRef.current = createAudioBufferFromPcm(ctx, editedPcm, sampleRate);
-    const splicedRaw = spliceEditedAudio(
-      rawPcm,
-      sampleRate,
-      edl.segments,
-      clipOffsetsSec
-    );
-    rawAudioBufferRef.current = createAudioBufferFromPcm(
-      ctx,
-      splicedRaw,
-      sampleRate
-    );
+    rawAudioBufferRef.current = null;
 
     return () => {
       try {
@@ -150,7 +146,12 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       audioBufferRef.current = null;
       rawAudioBufferRef.current = null;
     };
-  }, [editedPcm, rawPcm, edl.segments, clipOffsetsSec, sampleRate]);
+  }, [editedPcm, sampleRate]);
+
+  // Invalidate cached raw A/B buffer when segments or raw PCM change
+  useEffect(() => {
+    rawAudioBufferRef.current = null;
+  }, [rawPcm, edl.segments, clipOffsetsSec]);
 
   useEffect(() => {
     if (gainNodeRef.current) {
@@ -162,7 +163,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     (outputTimeSec: number, forceSeek = false) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) return;
 
       const mapped = mapOutputTimeToSource(edl, outputTimeSec);
@@ -283,7 +284,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
             colorFilter
           );
         } else {
-          ctx.filter = colorFilter;
+          if (colorFilter !== 'none') ctx.filter = colorFilter;
           drawCompositedFrame(
             ctx,
             video,
@@ -295,7 +296,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
             camera.focusX,
             camera.focusY
           );
-          ctx.filter = 'none';
+          if (colorFilter !== 'none') ctx.filter = 'none';
         }
 
         if (!isRaw) {
@@ -386,6 +387,19 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     async (startOffsetSec: number, useRawOverride?: boolean) => {
       const ctx = audioCtxRef.current;
       const useRaw = useRawOverride ?? compareRawRef.current;
+      if (useRaw && ctx && !rawAudioBufferRef.current) {
+        const splicedRaw = spliceEditedAudio(
+          rawPcm,
+          sampleRate,
+          edl.segments,
+          clipOffsetsSec
+        );
+        rawAudioBufferRef.current = createAudioBufferFromPcm(
+          ctx,
+          splicedRaw,
+          sampleRate
+        );
+      }
       const buffer = useRaw
         ? rawAudioBufferRef.current ?? audioBufferRef.current
         : audioBufferRef.current;
@@ -409,9 +423,12 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       audioSourceRef.current = source;
       playStartAudioTimeRef.current = ctx.currentTime;
       playStartOffsetRef.current = clampedStart;
+      currentTimeRef.current = clampedStart;
+      lastUiSyncMsRef.current = performance.now();
       lastSegmentIdxRef.current = -1;
       isPlayingRef.current = true;
       setIsPlaying(true);
+      setCurrentTime(clampedStart);
 
       const mapped = mapOutputTimeToSource(edl, clampedStart);
       if (mapped && (!mapped.segment.kind || mapped.segment.kind === 'video')) {
@@ -424,26 +441,32 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         }
       }
 
-      const tick = () => {
+      const tick = (nowMs: number) => {
         if (!isPlayingRef.current || !audioCtxRef.current) return;
         const elapsed =
           audioCtxRef.current.currentTime - playStartAudioTimeRef.current;
         const nextTime = playStartOffsetRef.current + elapsed;
 
         if (nextTime >= edl.outputDurationSec) {
+          currentTimeRef.current = edl.outputDurationSec;
           setCurrentTime(edl.outputDurationSec);
           stopPlayback();
           return;
         }
 
-        setCurrentTime(nextTime);
+        currentTimeRef.current = nextTime;
+        // Render canvas at full 60fps, throttle React UI scrubber re-renders to ~15fps
+        if (nowMs - lastUiSyncMsRef.current >= 66) {
+          lastUiSyncMsRef.current = nowMs;
+          setCurrentTime(nextTime);
+        }
         renderFrameAt(nextTime, false);
         rafRef.current = requestAnimationFrame(tick);
       };
 
       rafRef.current = requestAnimationFrame(tick);
     },
-    [edl, renderFrameAt, stopPlayback]
+    [clipOffsetsSec, edl, rawPcm, renderFrameAt, sampleRate, stopPlayback]
   );
 
   useEffect(() => {
@@ -451,16 +474,11 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       preloadBrandLogoImage(edl.directorSettings?.channelBranding?.logoDataUrl),
       preloadBRollImages(edl.brollCues ?? []),
     ]).then(() => {
-      renderFrameAt(currentTime, true);
+      renderFrameAt(currentTimeRef.current, true);
     });
-  }, [
-    videoReady,
-    edl,
-    compareRaw,
-    renderFrameAt,
-  ]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [videoReady, edl, compareRaw, renderFrameAt]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (reads currentTimeRef so listener never re-binds during playback)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -469,21 +487,24 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
       if (e.code === 'Space') {
         e.preventDefault();
         if (isPlayingRef.current) {
+          setCurrentTime(currentTimeRef.current);
           stopPlayback();
         } else {
-          void startPlayback(currentTime);
+          void startPlayback(currentTimeRef.current);
         }
       } else if (e.key === 'm' || e.key === 'M') {
         setIsMuted((m) => !m);
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
-        const next = Math.min(edl.outputDurationSec, currentTime + 5);
+        const next = Math.min(edl.outputDurationSec, currentTimeRef.current + 5);
+        currentTimeRef.current = next;
         setCurrentTime(next);
         if (isPlayingRef.current) void startPlayback(next);
         else renderFrameAt(next, true);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        const prev = Math.max(0, currentTime - 5);
+        const prev = Math.max(0, currentTimeRef.current - 5);
+        currentTimeRef.current = prev;
         setCurrentTime(prev);
         if (isPlayingRef.current) void startPlayback(prev);
         else renderFrameAt(prev, true);
@@ -491,31 +512,31 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    currentTime,
-    edl.outputDurationSec,
-    renderFrameAt,
-    startPlayback,
-    stopPlayback,
-  ]);
+  }, [edl.outputDurationSec, renderFrameAt, startPlayback, stopPlayback]);
 
   useEffect(() => {
     return () => stopPlayback();
   }, [stopPlayback]);
 
   const handleTogglePlay = () => {
-    if (isPlaying) stopPlayback();
-    else void startPlayback(currentTime);
+    if (isPlaying) {
+      setCurrentTime(currentTimeRef.current);
+      stopPlayback();
+    } else {
+      void startPlayback(currentTimeRef.current);
+    }
   };
 
   const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
     const t = parseFloat(e.target.value);
+    currentTimeRef.current = t;
     setCurrentTime(t);
     if (isPlaying) void startPlayback(t);
     else renderFrameAt(t, true);
   };
 
   const handleRestart = () => {
+    currentTimeRef.current = 0;
     setCurrentTime(0);
     void startPlayback(0);
   };

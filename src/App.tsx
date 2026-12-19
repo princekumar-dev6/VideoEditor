@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Volume2,
@@ -67,16 +67,39 @@ import {
   DEFAULT_SCREEN_STUDIO,
   WALLPAPER_PRESETS,
 } from './engine/screenStudioRenderer';
-import { exportEditedMp4 } from './engine/mp4Exporter';
 import { formatTime } from './engine/edlUtils';
 import { DropzoneView } from './components/DropzoneView';
-import { PreEditStudio, type StagedClip } from './components/PreEditStudio';
+import type { StagedClip } from './components/PreEditStudio';
 import { ProcessingView } from './components/ProcessingView';
-import { PreviewPlayer } from './components/PreviewPlayer';
-import { FeedbackPanel } from './components/FeedbackPanel';
-import { ViralShortsPanel } from './components/ViralShortsPanel';
-import { BRollPanel } from './components/BRollPanel';
-import { ThumbnailGeneratorPanel } from './components/ThumbnailGeneratorPanel';
+
+const PreEditStudio = lazy(() =>
+  import('./components/PreEditStudio').then((m) => ({
+    default: m.PreEditStudio,
+  }))
+);
+const PreviewPlayer = lazy(() =>
+  import('./components/PreviewPlayer').then((m) => ({
+    default: m.PreviewPlayer,
+  }))
+);
+const FeedbackPanel = lazy(() =>
+  import('./components/FeedbackPanel').then((m) => ({
+    default: m.FeedbackPanel,
+  }))
+);
+const ViralShortsPanel = lazy(() =>
+  import('./components/ViralShortsPanel').then((m) => ({
+    default: m.ViralShortsPanel,
+  }))
+);
+const BRollPanel = lazy(() =>
+  import('./components/BRollPanel').then((m) => ({ default: m.BRollPanel }))
+);
+const ThumbnailGeneratorPanel = lazy(() =>
+  import('./components/ThumbnailGeneratorPanel').then((m) => ({
+    default: m.ThumbnailGeneratorPanel,
+  }))
+);
 
 const CAPTION_PRESETS: Array<{ id: CaptionStyle; label: string }> = [
   { id: 'bold-pop', label: 'Bold Pop' },
@@ -151,6 +174,16 @@ export function App() {
   const [editingWordId, setEditingWordId] = useState<string | null>(null);
   const [editingWordValue, setEditingWordValue] = useState<string>('');
   const exportAbortRef = useRef<AbortController | null>(null);
+  const stagedClipsRef = useRef<StagedClip[]>([]);
+  stagedClipsRef.current = stagedClips;
+
+  // Revoke any active Blob URLs if App unmounts
+  useEffect(() => {
+    return () => {
+      exportAbortRef.current?.abort();
+      stagedClipsRef.current.forEach((c) => URL.revokeObjectURL(c.url));
+    };
+  }, []);
 
   const mainProject = versions[activeVersionIdx] ?? null;
   const activeProject = activeShortProject ?? mainProject;
@@ -385,6 +418,7 @@ export function App() {
     exportAbortRef.current = controller;
 
     try {
+      const { exportEditedMp4 } = await import('./engine/mp4Exporter');
       const blob = await exportEditedMp4({
         videoUrls: activeProject.videoUrls,
         clipMetadatas: activeProject.clipMetadatas,
@@ -455,39 +489,47 @@ export function App() {
 
   if (isPreEditScreen) {
     return (
-      <PreEditStudio
-        stagedClips={stagedClips}
-        ranges={ranges}
-        customChapters={customChapters}
-        vibe={vibe}
-        aspectRatio={aspectRatio}
-        languageMode={languageMode}
-        captionsEnabled={captionsEnabled}
-        autoChaptersEnabled={autoChaptersEnabled}
-        musicMood={musicMood}
-        voiceProfile={voiceProfile}
-        colorGrade={colorGrade}
-        channelBranding={channelBranding}
-        screenStudio={screenStudio}
-        customAudioFile={customAudioFile}
-        errorMessage={errorMessage}
-        onBackToUpload={handleFullReset}
-        onChangeCustomAudioFile={setCustomAudioFile}
-        onChangeRanges={setRanges}
-        onChangeCustomChapters={setCustomChapters}
-        onAddMoreFiles={handleFilesUploaded}
-        onChangeVibe={setVibe}
-        onChangeAspectRatio={setAspectRatio}
-        onChangeLanguageMode={setLanguageMode}
-        onChangeCaptionsEnabled={setCaptionsEnabled}
-        onChangeAutoChaptersEnabled={setAutoChaptersEnabled}
-        onChangeMusicMood={setMusicMood}
-        onChangeVoiceProfile={setVoiceProfile}
-        onChangeColorGrade={setColorGrade}
-        onChangeChannelBranding={handleUpdateBrandKit}
-        onChangeScreenStudio={setScreenStudio}
-        onStartAutoEdit={handleStartAutoEdit}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-surface text-on-surface-variant font-label text-label-md">
+            Loading Pre-Edit Studio...
+          </div>
+        }
+      >
+        <PreEditStudio
+          stagedClips={stagedClips}
+          ranges={ranges}
+          customChapters={customChapters}
+          vibe={vibe}
+          aspectRatio={aspectRatio}
+          languageMode={languageMode}
+          captionsEnabled={captionsEnabled}
+          autoChaptersEnabled={autoChaptersEnabled}
+          musicMood={musicMood}
+          voiceProfile={voiceProfile}
+          colorGrade={colorGrade}
+          channelBranding={channelBranding}
+          screenStudio={screenStudio}
+          customAudioFile={customAudioFile}
+          errorMessage={errorMessage}
+          onBackToUpload={handleFullReset}
+          onChangeCustomAudioFile={setCustomAudioFile}
+          onChangeRanges={setRanges}
+          onChangeCustomChapters={setCustomChapters}
+          onAddMoreFiles={handleFilesUploaded}
+          onChangeVibe={setVibe}
+          onChangeAspectRatio={setAspectRatio}
+          onChangeLanguageMode={setLanguageMode}
+          onChangeCaptionsEnabled={setCaptionsEnabled}
+          onChangeAutoChaptersEnabled={setAutoChaptersEnabled}
+          onChangeMusicMood={setMusicMood}
+          onChangeVoiceProfile={setVoiceProfile}
+          onChangeColorGrade={setColorGrade}
+          onChangeChannelBranding={handleUpdateBrandKit}
+          onChangeScreenStudio={setScreenStudio}
+          onStartAutoEdit={handleStartAutoEdit}
+        />
+      </Suspense>
     );
   }
 
@@ -596,19 +638,27 @@ export function App() {
               </div>
             )}
 
-            <PreviewPlayer
-              key={`${activeProject.metadata.id}-v${activeProject.edl.version}`}
-              videoUrls={activeProject.videoUrls}
-              clipMetadatas={activeProject.clipMetadatas}
-              clipOffsetsSec={activeProject.clipOffsetsSec}
-              metadata={activeProject.metadata}
-              edl={activeProject.edl}
-              rawPcm={activeProject.rawPcm}
-              editedPcm={activeProject.editedPcm}
-              sampleRate={activeProject.sampleRate}
-              onAddZoomTarget={handleAddZoomTarget}
-              onRemoveZoomTarget={handleRemoveZoomTarget}
-            />
+            <Suspense
+              fallback={
+                <div className="w-full aspect-video rounded-md bg-surface-container-low border border-outline-variant flex items-center justify-center text-on-surface-variant font-label text-label-md">
+                  Loading Preview Player...
+                </div>
+              }
+            >
+              <PreviewPlayer
+                key={`${activeProject.metadata.id}-v${activeProject.edl.version}`}
+                videoUrls={activeProject.videoUrls}
+                clipMetadatas={activeProject.clipMetadatas}
+                clipOffsetsSec={activeProject.clipOffsetsSec}
+                metadata={activeProject.metadata}
+                edl={activeProject.edl}
+                rawPcm={activeProject.rawPcm}
+                editedPcm={activeProject.editedPcm}
+                sampleRate={activeProject.sampleRate}
+                onAddZoomTarget={handleAddZoomTarget}
+                onRemoveZoomTarget={handleRemoveZoomTarget}
+              />
+            </Suspense>
 
             {activeProject.transcriptionWarning && (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
@@ -1248,53 +1298,62 @@ export function App() {
               </div>
             )}
 
-            {/* Tab 2: Auto B-Roll Overlay */}
-            {activeStudioTab === 'broll' && (
-              <BRollPanel
-                captions={activeProject.edl.captions}
-                totalDurationSec={activeProject.edl.outputDurationSec}
-                brollCues={activeProject.edl.brollCues ?? []}
-                brollStyle={
-                  activeProject.edl.directorSettings.brollStyle ?? 'pip-card'
-                }
-                onUpdateCues={handleUpdateBRollCues}
-                onChangeStyle={handleChangeBRollStyle}
-              />
-            )}
+            {/* Tab 2–5 Lazy-Loaded Studio Panels */}
+            <Suspense
+              fallback={
+                <div className="p-6 rounded-md bg-surface-container-low border border-outline-variant text-center text-on-surface-variant font-label text-label-md">
+                  Loading panel...
+                </div>
+              }
+            >
+              {/* Tab 2: Auto B-Roll Overlay */}
+              {activeStudioTab === 'broll' && (
+                <BRollPanel
+                  captions={activeProject.edl.captions}
+                  totalDurationSec={activeProject.edl.outputDurationSec}
+                  brollCues={activeProject.edl.brollCues ?? []}
+                  brollStyle={
+                    activeProject.edl.directorSettings.brollStyle ?? 'pip-card'
+                  }
+                  onUpdateCues={handleUpdateBRollCues}
+                  onChangeStyle={handleChangeBRollStyle}
+                />
+              )}
 
-            {/* Tab 3: OpusClip-Style Viral Shorts Extractor */}
-            {activeStudioTab === 'shorts' && (
-              <ViralShortsPanel
-                candidates={viralShortCandidates}
-                activeShortId={activeShortId}
-                onSelectShort={handleSelectViralShort}
-                onReturnToFullVideo={handleReturnToFullVideo}
-              />
-            )}
+              {/* Tab 3: OpusClip-Style Viral Shorts Extractor */}
+              {activeStudioTab === 'shorts' && (
+                <ViralShortsPanel
+                  candidates={viralShortCandidates}
+                  activeShortId={activeShortId}
+                  onSelectShort={handleSelectViralShort}
+                  onReturnToFullVideo={handleReturnToFullVideo}
+                />
+              )}
 
-            {/* Tab 4: AI Sharpest-Frame Thumbnail Generator */}
-            {activeStudioTab === 'thumbnails' && (
-              <ThumbnailGeneratorPanel
-                videoUrl={activeProject.videoUrl}
-                durationSec={
-                  activeProject.clipMetadatas[0]?.durationSec ??
-                  activeProject.metadata.durationSec
-                }
-                fileName={activeProject.metadata.fileName}
-                transcript={activeProject.transcript}
-                branding={activeProject.edl.directorSettings.channelBranding}
-              />
-            )}
+              {/* Tab 4: AI Sharpest-Frame Thumbnail Generator */}
+              {activeStudioTab === 'thumbnails' && (
+                <ThumbnailGeneratorPanel
+                  videoUrl={activeProject.videoUrl}
+                  durationSec={
+                    activeProject.clipMetadatas[0]?.durationSec ??
+                    activeProject.metadata.durationSec
+                  }
+                  fileName={activeProject.metadata.fileName}
+                  transcript={activeProject.transcript}
+                  branding={activeProject.edl.directorSettings.channelBranding}
+                />
+              )}
 
-            {/* Tab 5: Feedback-Driven Regeneration */}
-            {activeStudioTab === 'feedback' && (
-              <FeedbackPanel
-                versions={versions}
-                activeVersionIdx={activeVersionIdx}
-                onSelectVersion={setActiveVersionIdx}
-                onRegenerate={handleRegenerateWithFeedback}
-              />
-            )}
+              {/* Tab 5: Feedback-Driven Regeneration */}
+              {activeStudioTab === 'feedback' && (
+                <FeedbackPanel
+                  versions={versions}
+                  activeVersionIdx={activeVersionIdx}
+                  onSelectVersion={setActiveVersionIdx}
+                  onRegenerate={handleRegenerateWithFeedback}
+                />
+              )}
+            </Suspense>
           </div>
         )}
       </main>
