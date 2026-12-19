@@ -930,6 +930,8 @@ export function runAudioAndEdlPipeline(
         : options.vibe === 'podcast' || options.vibe === 'cinematic'
           ? 'relaxed'
           : 'balanced'),
+    removeFillersEnabled: true,
+    removeRetakesEnabled: true,
     musicMood: options.vibe === 'podcast' ? 'none' : 'lofi',
     musicVolume: 0.22,
     voiceProfile,
@@ -947,6 +949,16 @@ export function runAudioAndEdlPipeline(
       tagline: '',
       introStyle: 'mosh-prism',
     },
+    screenStudio: {
+      enabled: false,
+      wallpaper: 'aurora-violet',
+      paddingRatio: 0.075,
+      cornerRadius: 22,
+      windowChrome: true,
+    },
+    zoomTargets: [],
+    brollEnabled: true,
+    brollStyle: 'pip-card',
     variationSeed: 0,
   };
 
@@ -966,6 +978,7 @@ export function runAudioAndEdlPipeline(
     sfxCues: [],
     transitions: [],
     reframeTrack: [],
+    brollCues: [],
     transcriptWordCount: 0,
     audioStats,
     summary:

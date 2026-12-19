@@ -19,9 +19,12 @@ import {
   SplitSquareHorizontal,
   Tv,
   SlidersHorizontal,
+  Monitor,
 } from 'lucide-react';
 import type {
   AspectRatioOption,
+  BRollCue,
+  BRollPlacementStyle,
   CaptionStyle,
   ChannelBranding,
   ColorGradePreset,
@@ -32,15 +35,19 @@ import type {
   IntroAnimationStyle,
   MusicMood,
   PipelineProgress,
+  ScreenStudioSettings,
   SpeechLanguageMode,
   TrimmedClipRange,
+  ViralShortCandidate,
   VoiceProfile,
+  ZoomTargetCue,
 } from './types/edl';
 import {
   detectBrowserCapabilities,
   inspectVideoMetadata,
 } from './engine/videoValidator';
 import {
+  buildViralShortProject,
   instantEditTranscriptWord,
   instantUpdateCaptionStyle,
   instantUpdateDirectorSettings,
@@ -48,10 +55,15 @@ import {
   regenerateProjectWithFeedback,
   type ProcessedProject,
 } from './engine/pipelineRunner';
+import { extractViralShortCandidates } from './engine/viralShortsExtractor';
 import { AUDIO_LIBRARY_TRACKS } from './engine/audioLibrary';
 import { COLOR_GRADE_PRESETS } from './engine/visualEffects';
 import { INTRO_ANIMATION_STYLES } from './engine/introAndChapterRenderer';
 import { loadSavedBrandKit, saveBrandKit } from './engine/brandKitStore';
+import {
+  DEFAULT_SCREEN_STUDIO,
+  WALLPAPER_PRESETS,
+} from './engine/screenStudioRenderer';
 import { exportEditedMp4 } from './engine/mp4Exporter';
 import { formatTime } from './engine/edlUtils';
 import { DropzoneView } from './components/DropzoneView';
@@ -59,6 +71,9 @@ import { PreEditStudio, type StagedClip } from './components/PreEditStudio';
 import { ProcessingView } from './components/ProcessingView';
 import { PreviewPlayer } from './components/PreviewPlayer';
 import { FeedbackPanel } from './components/FeedbackPanel';
+import { ViralShortsPanel } from './components/ViralShortsPanel';
+import { BRollPanel } from './components/BRollPanel';
+import { ThumbnailGeneratorPanel } from './components/ThumbnailGeneratorPanel';
 
 const CAPTION_PRESETS: Array<{ id: CaptionStyle; label: string }> = [
   { id: 'bold-pop', label: 'Bold Pop' },
@@ -91,6 +106,9 @@ export function App() {
   const [channelBranding, setChannelBranding] = useState<ChannelBranding>(() =>
     loadSavedBrandKit()
   );
+  const [screenStudio, setScreenStudio] = useState<ScreenStudioSettings>(() => ({
+    ...DEFAULT_SCREEN_STUDIO,
+  }));
 
   const handleUpdateBrandKit = (next: ChannelBranding) => {
     setChannelBranding(next);
@@ -107,6 +125,9 @@ export function App() {
 
   const [versions, setVersions] = useState<ProcessedProject[]>([]);
   const [activeVersionIdx, setActiveVersionIdx] = useState<number>(0);
+  const [activeShortProject, setActiveShortProject] =
+    useState<ProcessedProject | null>(null);
+  const [activeShortId, setActiveShortId] = useState<string | null>(null);
 
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(
     null
@@ -118,7 +139,30 @@ export function App() {
   const [editingWordValue, setEditingWordValue] = useState<string>('');
   const exportAbortRef = useRef<AbortController | null>(null);
 
-  const activeProject = versions[activeVersionIdx] ?? null;
+  const mainProject = versions[activeVersionIdx] ?? null;
+  const activeProject = activeShortProject ?? mainProject;
+
+  const viralShortCandidates = useMemo(() => {
+    if (!mainProject) return [];
+    return extractViralShortCandidates(
+      mainProject.baseVideoSegments,
+      mainProject.transcript,
+      5
+    );
+  }, [mainProject]);
+
+  const handleSelectViralShort = (cand: ViralShortCandidate) => {
+    if (!mainProject) return;
+    setExportDoneNotice(false);
+    const shortProj = buildViralShortProject(mainProject, cand);
+    setActiveShortProject(shortProj);
+    setActiveShortId(cand.id);
+  };
+
+  const handleReturnToFullVideo = () => {
+    setActiveShortProject(null);
+    setActiveShortId(null);
+  };
 
   // Step 1 -> Step 2: Upload files & open Pre-Edit Studio
   const handleFilesUploaded = async (files: File[]) => {
@@ -185,6 +229,7 @@ export function App() {
           voiceProfile,
           colorGrade,
           channelBranding,
+          screenStudio,
           keptRanges: ranges,
           preloadedClipMetadatas: stagedClips.map((c) => c.metadata),
           preloadedVideoUrls: stagedClips.map((c) => c.url),
@@ -193,6 +238,8 @@ export function App() {
       );
       setVersions([processed]);
       setActiveVersionIdx(0);
+      setActiveShortProject(null);
+      setActiveShortId(null);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Failed to process video.'
@@ -205,6 +252,8 @@ export function App() {
     exportAbortRef.current?.abort();
     setVersions([]);
     setActiveVersionIdx(0);
+    setActiveShortProject(null);
+    setActiveShortId(null);
     setExportProgress(null);
     setExportDoneNotice(false);
     setProgress({ stage: 'idle', percent: 0, message: '' });
@@ -227,6 +276,10 @@ export function App() {
 
   const handleCaptionStyleChange = (style: CaptionStyle) => {
     if (!activeProject) return;
+    if (activeShortProject) {
+      setActiveShortProject(instantUpdateCaptionStyle(activeShortProject, style));
+      return;
+    }
     setVersions((prev) =>
       prev.map((proj, idx) =>
         idx === activeVersionIdx
@@ -241,6 +294,10 @@ export function App() {
     if (patch.channelBranding) {
       handleUpdateBrandKit(patch.channelBranding);
     }
+    if (activeShortProject) {
+      setActiveShortProject(instantUpdateDirectorSettings(activeShortProject, patch));
+      return;
+    }
     setVersions((prev) =>
       prev.map((proj, idx) =>
         idx === activeVersionIdx
@@ -248,6 +305,45 @@ export function App() {
           : proj
       )
     );
+  };
+
+  const handleAddZoomTarget = (target: ZoomTargetCue) => {
+    if (!activeProject) return;
+    const nextTargets = [
+      ...(activeProject.edl.directorSettings.zoomTargets ?? []),
+      target,
+    ].sort((a, b) => a.outputStart - b.outputStart);
+    handleDirectorPatch({ zoomTargets: nextTargets });
+  };
+
+  const handleRemoveZoomTarget = (id: string) => {
+    if (!activeProject) return;
+    const nextTargets = (
+      activeProject.edl.directorSettings.zoomTargets ?? []
+    ).filter((t) => t.id !== id);
+    handleDirectorPatch({ zoomTargets: nextTargets });
+  };
+
+  const handleUpdateBRollCues = (cues: BRollCue[]) => {
+    if (!activeProject) return;
+    if (activeShortProject) {
+      setActiveShortProject({
+        ...activeShortProject,
+        edl: { ...activeShortProject.edl, brollCues: cues },
+      });
+      return;
+    }
+    setVersions((prev) =>
+      prev.map((proj, idx) =>
+        idx === activeVersionIdx
+          ? { ...proj, edl: { ...proj.edl, brollCues: cues } }
+          : proj
+      )
+    );
+  };
+
+  const handleChangeBRollStyle = (brollStyle: BRollPlacementStyle) => {
+    handleDirectorPatch({ brollStyle });
   };
 
   const handleCommitWordEdit = (wordId: string) => {
@@ -322,6 +418,8 @@ export function App() {
     setCustomChapters([]);
     setVersions([]);
     setActiveVersionIdx(0);
+    setActiveShortProject(null);
+    setActiveShortId(null);
     setErrorMessage(null);
     setExportProgress(null);
     setExportDoneNotice(false);
@@ -346,7 +444,7 @@ export function App() {
             AutoCut <span className="text-violet-400">Free</span>
           </span>
           <span className="hidden sm:inline-block ml-1 px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-400">
-            Iteration 6 • Neural RNNoise &amp; Brand Kit
+            Pro Suite • 100% Free Local AI Editor
           </span>
         </div>
 
@@ -407,6 +505,7 @@ export function App() {
               voiceProfile={voiceProfile}
               colorGrade={colorGrade}
               channelBranding={channelBranding}
+              screenStudio={screenStudio}
               onChangeRanges={setRanges}
               onChangeCustomChapters={setCustomChapters}
               onAddMoreFiles={handleFilesUploaded}
@@ -419,6 +518,7 @@ export function App() {
               onChangeVoiceProfile={setVoiceProfile}
               onChangeColorGrade={setColorGrade}
               onChangeChannelBranding={handleUpdateBrandKit}
+              onChangeScreenStudio={setScreenStudio}
               onStartAutoEdit={handleStartAutoEdit}
             />
           </div>
@@ -432,6 +532,21 @@ export function App() {
         {/* Step 4: Live Edited Preview, Feedback Regeneration & Export */}
         {activeProject && !isProcessing && (
           <div className="w-full max-w-4xl mx-auto flex flex-col gap-5">
+            {activeShortId && (
+              <div className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500/15 to-fuchsia-500/15 border border-amber-400/40 flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-amber-200">
+                  Viewing Extracted 9:16 Viral Short — Ready to preview or export!
+                </span>
+                <button
+                  type="button"
+                  onClick={handleReturnToFullVideo}
+                  className="px-3 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-100 font-semibold border border-zinc-700"
+                >
+                  Back to Full Video
+                </button>
+              </div>
+            )}
+
             <PreviewPlayer
               key={`${activeProject.metadata.id}-v${activeProject.edl.version}`}
               videoUrls={activeProject.videoUrls}
@@ -442,6 +557,8 @@ export function App() {
               rawPcm={activeProject.rawPcm}
               editedPcm={activeProject.editedPcm}
               sampleRate={activeProject.sampleRate}
+              onAddZoomTarget={handleAddZoomTarget}
+              onRemoveZoomTarget={handleRemoveZoomTarget}
             />
 
             {activeProject.transcriptionWarning && (
@@ -636,6 +753,133 @@ export function App() {
                     <SplitSquareHorizontal className="w-3.5 h-3.5" />
                     Chapters
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDirectorPatch({
+                        removeFillersEnabled:
+                          !activeProject.edl.directorSettings
+                            .removeFillersEnabled,
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                      activeProject.edl.directorSettings.removeFillersEnabled
+                        ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                    }`}
+                    title='Auto-remove spoken filler words ("um", "uh", "basically")'
+                  >
+                    Fillers Cut
+                    {(activeProject.edl.audioStats.fillersRemovedCount ?? 0) > 0
+                      ? ` (${activeProject.edl.audioStats.fillersRemovedCount})`
+                      : ''}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDirectorPatch({
+                        removeRetakesEnabled:
+                          !activeProject.edl.directorSettings
+                            .removeRetakesEnabled,
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                      activeProject.edl.directorSettings.removeRetakesEnabled
+                        ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                    }`}
+                    title="Auto-remove repeated aborted sentence retakes"
+                  >
+                    Retakes Cut
+                    {(activeProject.edl.audioStats.retakesRemovedCount ?? 0) > 0
+                      ? ` (${activeProject.edl.audioStats.retakesRemovedCount})`
+                      : ''}
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Screen Studio Wallpaper & Chrome Row */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDirectorPatch({
+                        screenStudio: {
+                          ...activeProject.edl.directorSettings.screenStudio,
+                          enabled:
+                            !activeProject.edl.directorSettings.screenStudio
+                              ?.enabled,
+                        },
+                      })
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                      activeProject.edl.directorSettings.screenStudio?.enabled
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    Screen Studio:{' '}
+                    {activeProject.edl.directorSettings.screenStudio?.enabled
+                      ? 'ON'
+                      : 'OFF'}
+                  </button>
+
+                  {activeProject.edl.directorSettings.screenStudio?.enabled && (
+                    <>
+                      {WALLPAPER_PRESETS.map((wp) => {
+                        const active =
+                          activeProject.edl.directorSettings.screenStudio
+                            .wallpaper === wp.id;
+                        return (
+                          <button
+                            key={wp.id}
+                            type="button"
+                            title={wp.label}
+                            onClick={() =>
+                              handleDirectorPatch({
+                                screenStudio: {
+                                  ...activeProject.edl.directorSettings
+                                    .screenStudio,
+                                  wallpaper: wp.id,
+                                },
+                              })
+                            }
+                            className={`w-6 h-6 rounded-full border-2 transition-transform ${
+                              active
+                                ? 'border-white scale-110'
+                                : 'border-zinc-700 hover:scale-105'
+                            }`}
+                            style={{ background: wp.previewCss }}
+                          />
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDirectorPatch({
+                            screenStudio: {
+                              ...activeProject.edl.directorSettings.screenStudio,
+                              windowChrome:
+                                !activeProject.edl.directorSettings.screenStudio
+                                  .windowChrome,
+                            },
+                          })
+                        }
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border ${
+                          activeProject.edl.directorSettings.screenStudio
+                            .windowChrome
+                            ? 'bg-violet-600/20 border-violet-500 text-violet-200'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-500'
+                        }`}
+                      >
+                        macOS Bar
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -847,6 +1091,35 @@ export function App() {
                 <div className="text-xs text-rose-400">{errorMessage}</div>
               )}
             </div>
+
+            {/* Auto B-Roll Overlay Panel */}
+            <BRollPanel
+              captions={activeProject.edl.captions}
+              totalDurationSec={activeProject.edl.outputDurationSec}
+              brollCues={activeProject.edl.brollCues ?? []}
+              brollStyle={
+                activeProject.edl.directorSettings.brollStyle ?? 'pip-card'
+              }
+              onUpdateCues={handleUpdateBRollCues}
+              onChangeStyle={handleChangeBRollStyle}
+            />
+
+            {/* AI Sharpest-Frame Thumbnail Generator */}
+            <ThumbnailGeneratorPanel
+              videoUrl={activeProject.videoUrl}
+              durationSec={activeProject.clipMetadatas[0]?.durationSec ?? activeProject.metadata.durationSec}
+              fileName={activeProject.metadata.fileName}
+              transcript={activeProject.transcript}
+              branding={activeProject.edl.directorSettings.channelBranding}
+            />
+
+            {/* OpusClip-Style Viral Shorts Extractor (Top 3-5 9:16 Highlights) */}
+            <ViralShortsPanel
+              candidates={viralShortCandidates}
+              activeShortId={activeShortId}
+              onSelectShort={handleSelectViralShort}
+              onReturnToFullVideo={handleReturnToFullVideo}
+            />
 
             <FeedbackPanel
               versions={versions}

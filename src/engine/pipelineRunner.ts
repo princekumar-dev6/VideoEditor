@@ -10,11 +10,13 @@ import type {
   MusicMood,
   PipelineProgress,
   ReframeKeyframe,
+  ScreenStudioSettings,
   SpeechLanguageMode,
   SpeechSegment,
   TranscriptData,
   TrimmedClipRange,
   VideoMetadata,
+  ViralShortCandidate,
   VoiceProfile,
 } from '../types/edl';
 import { extractMonoAudioFromVideo } from './audioExtractor';
@@ -24,6 +26,7 @@ import { mixVoiceWithAudioLibrary } from './audioLibrary';
 import { interpretUserFeedback } from './feedbackEngine';
 import { opfsCache } from './opfsCache';
 import { resampleTo16kHz } from './resample';
+import { applyRetakeAndFillerCuts } from './retakeAndFillerCutter';
 import { analyzeVideoReframeTrack } from './smartReframe';
 import {
   inspectVideoMetadata,
@@ -49,11 +52,14 @@ export interface ProcessVideoOptions {
   languageMode: SpeechLanguageMode;
   captionsEnabled: boolean;
   autoChaptersEnabled: boolean;
+  removeFillersEnabled?: boolean;
+  removeRetakesEnabled?: boolean;
   customChapters: CustomChapter[];
   musicMood: MusicMood;
   voiceProfile: VoiceProfile;
   colorGrade: ColorGradePreset;
   channelBranding: ChannelBranding;
+  screenStudio?: ScreenStudioSettings;
   /** Optional split/trimmed ranges from Pre-Edit Studio */
   keptRanges?: TrimmedClipRange[];
   /** Optional pre-inspected clip metadatas + URLs from Pre-Edit Studio */
@@ -74,6 +80,9 @@ export interface ProcessedProject {
   sampleRate: number;
   rawPcm: Float32Array;
   cleanedPcm: Float32Array;
+  /** Silence-cut video segments BEFORE retake/filler removal (allows instant toggle) */
+  rawBaseVideoSegments: SpeechSegment[];
+  /** Active video segments AFTER optional retake/filler removal */
   baseVideoSegments: SpeechSegment[];
   voiceEditedPcm: Float32Array;
   editedPcm: Float32Array;
@@ -404,7 +413,7 @@ export async function processRawVideos(
       onProgress
     );
 
-    const { segments: baseVideoSegments, silencesRemovedCount } =
+    const { segments: rawBaseVideoSegments, silencesRemovedCount } =
       buildPerRangeVideoSegments(
         workerResult.cleanedPcm,
         targetSampleRate,
@@ -482,6 +491,15 @@ export async function processRawVideos(
         'AI Director building intro, chapters, captions & studio audio mix...',
     });
 
+    const removeFillers = options.removeFillersEnabled ?? true;
+    const removeRetakes = options.removeRetakesEnabled ?? true;
+    const cleanedTakes = applyRetakeAndFillerCuts(
+      rawBaseVideoSegments,
+      transcript,
+      { removeFillers, removeRetakes }
+    );
+    const baseVideoSegments = cleanedTakes.segments;
+
     const videoDurationOnly = baseVideoSegments.reduce(
       (acc, s) => acc + (s.sourceEnd - s.sourceStart),
       0
@@ -497,6 +515,8 @@ export async function processRawVideos(
       audioStats: {
         ...workerResult.edl.audioStats,
         silencesRemovedCount,
+        fillersRemovedCount: cleanedTakes.fillersRemovedCount,
+        retakesRemovedCount: cleanedTakes.retakesRemovedCount,
         timeSavedSec,
       },
       reframeTrack,
@@ -507,11 +527,14 @@ export async function processRawVideos(
       aspectRatio: options.aspectRatio,
       captionsEnabled: options.captionsEnabled,
       autoChaptersEnabled: options.autoChaptersEnabled,
+      removeFillersEnabled: removeFillers,
+      removeRetakesEnabled: removeRetakes,
       customChapters: options.customChapters,
       musicMood: options.musicMood,
       voiceProfile: options.voiceProfile,
       colorGrade: options.colorGrade,
       channelBranding: options.channelBranding,
+      ...(options.screenStudio ? { screenStudio: options.screenStudio } : {}),
     });
 
     const voiceEditedPcm = spliceEditedAudio(
@@ -548,6 +571,7 @@ export async function processRawVideos(
       sampleRate: targetSampleRate,
       rawPcm: rawMonoPcm,
       cleanedPcm: workerResult.cleanedPcm,
+      rawBaseVideoSegments,
       baseVideoSegments,
       voiceEditedPcm,
       editedPcm: mixedPcm,
@@ -574,9 +598,15 @@ export function regenerateProjectWithFeedback(
   const { nextSettings, changelog } = interpreted;
 
   const pacingChanged = nextSettings.cutPacing !== currentSettings.cutPacing;
+  const retakeToggleChanged =
+    nextSettings.removeFillersEnabled !== currentSettings.removeFillersEnabled ||
+    nextSettings.removeRetakesEnabled !== currentSettings.removeRetakesEnabled;
 
+  let rawBaseVideoSegments = project.rawBaseVideoSegments;
   let baseVideoSegments = project.baseVideoSegments;
   let silencesRemovedCount = project.edl.audioStats.silencesRemovedCount;
+  let fillersRemovedCount = project.edl.audioStats.fillersRemovedCount ?? 0;
+  let retakesRemovedCount = project.edl.audioStats.retakesRemovedCount ?? 0;
 
   if (pacingChanged) {
     const cutResult = buildPerRangeVideoSegments(
@@ -587,8 +617,22 @@ export function regenerateProjectWithFeedback(
       nextSettings.vibe,
       nextSettings.cutPacing
     );
-    baseVideoSegments = cutResult.segments;
+    rawBaseVideoSegments = cutResult.segments;
     silencesRemovedCount = cutResult.silencesRemovedCount;
+  }
+
+  if (pacingChanged || retakeToggleChanged) {
+    const cleanedTakes = applyRetakeAndFillerCuts(
+      rawBaseVideoSegments,
+      project.transcript,
+      {
+        removeFillers: nextSettings.removeFillersEnabled,
+        removeRetakes: nextSettings.removeRetakesEnabled,
+      }
+    );
+    baseVideoSegments = cleanedTakes.segments;
+    fillersRemovedCount = cleanedTakes.fillersRemovedCount;
+    retakesRemovedCount = cleanedTakes.retakesRemovedCount;
   }
 
   const videoDurationOnly = baseVideoSegments.reduce(
@@ -612,6 +656,8 @@ export function regenerateProjectWithFeedback(
     audioStats: {
       ...project.edl.audioStats,
       silencesRemovedCount,
+      fillersRemovedCount,
+      retakesRemovedCount,
       timeSavedSec,
     },
     feedbackNote: feedbackText.trim() || 'Alternate take',
@@ -638,6 +684,7 @@ export function regenerateProjectWithFeedback(
 
   return {
     ...project,
+    rawBaseVideoSegments,
     baseVideoSegments,
     voiceEditedPcm,
     editedPcm: mixedPcm,
@@ -654,7 +701,30 @@ export function instantUpdateDirectorSettings(
     ...patch,
   };
 
+  const retakeToggleChanged =
+    patch.removeFillersEnabled !== undefined ||
+    patch.removeRetakesEnabled !== undefined;
+
+  let baseVideoSegments = project.baseVideoSegments;
+  let fillersRemovedCount = project.edl.audioStats.fillersRemovedCount ?? 0;
+  let retakesRemovedCount = project.edl.audioStats.retakesRemovedCount ?? 0;
+
+  if (retakeToggleChanged) {
+    const cleaned = applyRetakeAndFillerCuts(
+      project.rawBaseVideoSegments,
+      project.transcript,
+      {
+        removeFillers: nextSettings.removeFillersEnabled,
+        removeRetakes: nextSettings.removeRetakesEnabled,
+      }
+    );
+    baseVideoSegments = cleaned.segments;
+    fillersRemovedCount = cleaned.fillersRemovedCount;
+    retakesRemovedCount = cleaned.retakesRemovedCount;
+  }
+
   const timelineChanged =
+    retakeToggleChanged ||
     patch.autoChaptersEnabled !== undefined ||
     patch.customChapters !== undefined ||
     patch.channelBranding !== undefined;
@@ -662,7 +732,12 @@ export function instantUpdateDirectorSettings(
   const updatedEdl = applyDirectorToEdl(
     {
       ...project.edl,
-      segments: project.baseVideoSegments,
+      segments: baseVideoSegments,
+      audioStats: {
+        ...project.edl.audioStats,
+        fillersRemovedCount,
+        retakesRemovedCount,
+      },
     },
     project.transcript,
     nextSettings
@@ -690,9 +765,117 @@ export function instantUpdateDirectorSettings(
 
   return {
     ...project,
+    baseVideoSegments,
     voiceEditedPcm,
     editedPcm: mixedPcm,
     edl: updatedEdl,
+  };
+}
+
+/**
+ * Builds a ready-to-preview & export 9:16 Vertical Viral Short from a ViralShortCandidate
+ * in < 40ms using the cached audio & transcript of the full video!
+ */
+export function buildViralShortProject(
+  fullProject: ProcessedProject,
+  candidate: ViralShortCandidate
+): ProcessedProject {
+  const clippedSegments: SpeechSegment[] = [];
+  let cursor = 0;
+  let outCursor = 0;
+
+  for (const seg of fullProject.baseVideoSegments) {
+    const dur = Math.max(0.05, seg.sourceEnd - seg.sourceStart);
+    const segStart = cursor;
+    const segEnd = cursor + dur;
+    cursor = segEnd;
+
+    if (segEnd <= candidate.startSec || segStart >= candidate.endSec) {
+      continue;
+    }
+
+    const trimHead = Math.max(0, candidate.startSec - segStart);
+    const trimTail = Math.max(0, segEnd - candidate.endSec);
+    const keepDur = dur - trimHead - trimTail;
+    if (keepDur < 0.08) continue;
+
+    const audioBase =
+      typeof seg.audioSourceStart === 'number'
+        ? seg.audioSourceStart
+        : seg.sourceStart;
+
+    clippedSegments.push({
+      ...seg,
+      id: `${candidate.id}-${seg.id}`,
+      sourceStart: Math.round((seg.sourceStart + trimHead) * 1000) / 1000,
+      sourceEnd: Math.round((seg.sourceEnd - trimTail) * 1000) / 1000,
+      audioSourceStart: Math.round((audioBase + trimHead) * 1000) / 1000,
+      audioSourceEnd:
+        Math.round((audioBase + trimHead + keepDur) * 1000) / 1000,
+      outputStart: Math.round(outCursor * 1000) / 1000,
+      outputEnd: Math.round((outCursor + keepDur) * 1000) / 1000,
+    });
+    outCursor += keepDur;
+  }
+
+  const shortSettings: DirectorSettings = {
+    ...fullProject.edl.directorSettings,
+    vibe: 'energetic',
+    aspectRatio: '9:16',
+    captionsEnabled: fullProject.transcript !== null,
+    captionStyle: 'bold-pop',
+    autoChaptersEnabled: false,
+    customChapters: [],
+    channelBranding: {
+      ...fullProject.edl.directorSettings.channelBranding,
+      channelName: '', // Start viral short with immediate hook (no 2.6s intro delay!)
+      outroEnabled: false,
+    },
+    musicMood:
+      fullProject.edl.directorSettings.musicMood === 'none'
+        ? 'upbeat'
+        : fullProject.edl.directorSettings.musicMood,
+    zoomIntensity: 'dynamic',
+    zoomFrequency: 'high',
+  };
+
+  const directedEdl = applyDirectorToEdl(
+    {
+      ...fullProject.edl,
+      version: 1,
+      segments: clippedSegments,
+    },
+    fullProject.transcript,
+    shortSettings
+  );
+
+  const voiceEditedPcm = spliceEditedAudio(
+    fullProject.cleanedPcm,
+    fullProject.sampleRate,
+    directedEdl.segments
+  );
+  const mixedPcm = buildFinalMixedAudio(
+    voiceEditedPcm,
+    fullProject.sampleRate,
+    directedEdl
+  );
+
+  return {
+    ...fullProject,
+    metadata: {
+      ...fullProject.metadata,
+      id: `${fullProject.metadata.id}-${candidate.id}`,
+      fileName: `viral-short-${candidate.rank}-${fullProject.metadata.fileName}`,
+      durationSec: directedEdl.outputDurationSec,
+    },
+    rawBaseVideoSegments: clippedSegments,
+    baseVideoSegments: clippedSegments,
+    voiceEditedPcm,
+    editedPcm: mixedPcm,
+    edl: {
+      ...directedEdl,
+      summary: `Viral 9:16 Short #${candidate.rank} (${candidate.viralityScore}/100): "${candidate.title}"`,
+    },
   };
 }
 

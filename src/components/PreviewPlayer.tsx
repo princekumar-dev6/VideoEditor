@@ -1,6 +1,19 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Play, Pause, RotateCcw, Volume2, VolumeX, Sparkles } from 'lucide-react';
-import type { EditDecisionList, VideoMetadata } from '../types/edl';
+import {
+  Play,
+  Pause,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  Sparkles,
+  Crosshair,
+  X,
+} from 'lucide-react';
+import type {
+  EditDecisionList,
+  VideoMetadata,
+  ZoomTargetCue,
+} from '../types/edl';
 import {
   computeOutputDimensions,
   drawCompositedFrame,
@@ -9,7 +22,6 @@ import {
 } from '../engine/edlUtils';
 import { createAudioBufferFromPcm } from '../engine/audioExtractor';
 import { spliceEditedAudio } from '../engine/audioDsp';
-import { evaluateZoomAtTime } from '../engine/aiDirector';
 import { renderAnimatedCaptions } from '../engine/captionRenderer';
 import { renderMotionGraphics } from '../engine/motionGraphics';
 import {
@@ -18,12 +30,21 @@ import {
 } from '../engine/visualEffects';
 import { evaluateReframeAtSourceTime } from '../engine/smartReframe';
 import {
+  computeScreenStudioWindowRect,
+  drawScreenStudioFrame,
+  evaluateFocalZoomAtTime,
+} from '../engine/screenStudioRenderer';
+import {
   renderBrandWatermark,
   renderChannelIntroFrame,
   renderChannelOutroFrame,
   renderChapterCardFrame,
 } from '../engine/introAndChapterRenderer';
 import { preloadBrandLogoImage } from '../engine/brandKitStore';
+import {
+  preloadBRollImages,
+  renderBRollOverlay,
+} from '../engine/brollEngine';
 
 interface PreviewPlayerProps {
   videoUrls: string[];
@@ -34,6 +55,8 @@ interface PreviewPlayerProps {
   rawPcm: Float32Array;
   editedPcm: Float32Array;
   sampleRate: number;
+  onAddZoomTarget?: (target: ZoomTargetCue) => void;
+  onRemoveZoomTarget?: (id: string) => void;
 }
 
 export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
@@ -45,9 +68,12 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   rawPcm,
   editedPcm,
   sampleRate,
+  onAddZoomTarget,
+  onRemoveZoomTarget,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRefs = useRef<Array<HTMLVideoElement | null>>([]);
+  const brollVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioBufferRef = useRef<AudioBuffer | null>(null);
   const rawAudioBufferRef = useRef<AudioBuffer | null>(null);
@@ -66,6 +92,8 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
   const [compareRaw, setCompareRaw] = useState(false);
+  const [zoomPickMode, setZoomPickMode] = useState(false);
+  const [pickZoomLevel, setPickZoomLevel] = useState<number>(1.75);
   const compareRawRef = useRef(false);
 
   const videoReady = readyCount >= Math.max(1, videoUrls.length);
@@ -211,11 +239,6 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         lastSegmentIdxRef.current = mapped.segmentIndex;
       }
 
-      const zoom =
-        !isRaw && edl.zoomCues.length > 0
-          ? evaluateZoomAtTime(edl.zoomCues, outputTimeSec)
-          : 1.0;
-
       if (video.readyState >= 2) {
         const settings = edl.directorSettings;
         const useSmartReframe =
@@ -223,27 +246,72 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
           clipIdx === 0 &&
           edl.aspectRatio !== 'original' &&
           (edl.reframeTrack?.length ?? 0) > 0;
-        const focus = useSmartReframe
+        const baseFocus = useSmartReframe
           ? evaluateReframeAtSourceTime(edl.reframeTrack, mapped.sourceTime)
           : { focusX: 0.5, focusY: 0.5 };
 
-        ctx.filter = isRaw
+        const camera = isRaw
+          ? { zoom: 1.0, focusX: 0.5, focusY: 0.5, activeTargetId: null }
+          : evaluateFocalZoomAtTime(
+              settings?.zoomTargets,
+              edl.zoomCues,
+              outputTimeSec,
+              baseFocus
+            );
+
+        const colorFilter = isRaw
           ? 'none'
           : getCanvasColorFilter(settings?.colorGrade ?? 'natural');
-        drawCompositedFrame(
-          ctx,
-          video,
-          clipMeta.width,
-          clipMeta.height,
-          canvas.width,
-          canvas.height,
-          zoom,
-          focus.focusX,
-          focus.focusY
-        );
-        ctx.filter = 'none';
+
+        if (!isRaw && settings?.screenStudio?.enabled) {
+          drawScreenStudioFrame(
+            ctx,
+            video,
+            clipMeta.width,
+            clipMeta.height,
+            canvas.width,
+            canvas.height,
+            settings.screenStudio,
+            camera.zoom,
+            camera.focusX,
+            camera.focusY,
+            colorFilter
+          );
+        } else {
+          ctx.filter = colorFilter;
+          drawCompositedFrame(
+            ctx,
+            video,
+            clipMeta.width,
+            clipMeta.height,
+            canvas.width,
+            canvas.height,
+            camera.zoom,
+            camera.focusX,
+            camera.focusY
+          );
+          ctx.filter = 'none';
+        }
 
         if (!isRaw) {
+          renderBRollOverlay(
+            ctx,
+            edl.brollCues,
+            settings?.brollEnabled ?? true,
+            outputTimeSec,
+            canvas.width,
+            canvas.height,
+            (assetId, localSec) => {
+              const bvid = brollVideoRefs.current.get(assetId);
+              if (!bvid) return null;
+              const targetT = localSec % Math.max(0.5, bvid.duration || 5);
+              if (Math.abs(bvid.currentTime - targetT) > 0.25) {
+                bvid.currentTime = targetT;
+              }
+              return bvid;
+            }
+          );
+
           renderVisualEffectsAndTransitions(
             ctx,
             settings?.colorGrade ?? 'natural',
@@ -374,9 +442,10 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
   );
 
   useEffect(() => {
-    void preloadBrandLogoImage(
-      edl.directorSettings?.channelBranding?.logoDataUrl
-    ).then(() => {
+    void Promise.all([
+      preloadBrandLogoImage(edl.directorSettings?.channelBranding?.logoDataUrl),
+      preloadBRollImages(edl.brollCues ?? []),
+    ]).then(() => {
       renderFrameAt(currentTime, true);
     });
   }, [
@@ -446,6 +515,56 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
     void startPlayback(0);
   };
 
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!zoomPickMode || !onAddZoomTarget) {
+      handleTogglePlay();
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const clickX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+    const clickY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+
+    let normX = clickX / canvas.width;
+    let normY = clickY / canvas.height;
+
+    // Map cleanly inside Screen Studio window rect if active
+    const studio = edl.directorSettings?.screenStudio;
+    if (studio?.enabled) {
+      const scaleFactor = Math.min(canvas.width, canvas.height) / 1080;
+      const chromeH = studio.windowChrome
+        ? Math.max(22, Math.round(32 * scaleFactor))
+        : 0;
+      const win = computeScreenStudioWindowRect(
+        metadata.width,
+        metadata.height,
+        canvas.width,
+        canvas.height,
+        studio.paddingRatio,
+        chromeH
+      );
+      normX = (clickX - win.x) / Math.max(1, win.w);
+      normY = (clickY - win.videoY) / Math.max(1, win.videoH);
+    }
+
+    const focusX = Math.max(0.08, Math.min(0.92, Math.round(normX * 1000) / 1000));
+    const focusY = Math.max(0.08, Math.min(0.92, Math.round(normY * 1000) / 1000));
+    const start = Math.round(currentTime * 100) / 100;
+    const end = Math.min(edl.outputDurationSec, Math.round((start + 3.4) * 100) / 100);
+
+    onAddZoomTarget({
+      id: `zt-${Date.now()}`,
+      outputStart: start,
+      outputEnd: Math.max(start + 1.0, end),
+      focusX,
+      focusY,
+      zoom: pickZoomLevel,
+    });
+    setZoomPickMode(false);
+  };
+
   const progressPct =
     edl.outputDurationSec > 0
       ? Math.min(100, (currentTime / edl.outputDurationSec) * 100)
@@ -474,15 +593,43 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         />
       ))}
 
+      {/* Hidden B-Roll video elements */}
+      {(edl.brollCues ?? [])
+        .filter((c) => c.assetKind === 'video')
+        .map((c) => (
+          <video
+            key={c.assetId}
+            ref={(el) => {
+              if (el) brollVideoRefs.current.set(c.assetId, el);
+              else brollVideoRefs.current.delete(c.assetId);
+            }}
+            src={c.assetUrl}
+            muted
+            loop
+            playsInline
+            preload="auto"
+            className="hidden"
+          />
+        ))}
+
       {/* Preview Canvas Frame */}
       <div className="relative w-full flex justify-center bg-zinc-900/80 border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl">
         <canvas
           ref={canvasRef}
           width={outputDims.width}
           height={outputDims.height}
-          onClick={handleTogglePlay}
-          className="max-h-[58vh] w-auto object-contain cursor-pointer select-none"
+          onClick={handleCanvasClick}
+          className={`max-h-[58vh] w-auto object-contain select-none ${
+            zoomPickMode ? 'cursor-crosshair ring-2 ring-sky-400' : 'cursor-pointer'
+          }`}
         />
+
+        {zoomPickMode && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-sky-500/95 text-zinc-950 text-xs font-bold shadow-lg pointer-events-none flex items-center gap-1.5">
+            <Crosshair className="w-3.5 h-3.5" />
+            Click anywhere on screen to zoom {pickZoomLevel}x at {formatTime(currentTime)}
+          </div>
+        )}
 
         <div className="absolute top-3 left-3 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-950/80 backdrop-blur-md border border-zinc-800 text-xs font-medium text-zinc-200">
           <Sparkles className="w-3.5 h-3.5 text-violet-400" />
@@ -516,7 +663,7 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
           {compareRaw ? 'Show Edited' : 'Compare Raw (A/B)'}
         </button>
 
-        {!isPlaying && (
+        {!isPlaying && !zoomPickMode && (
           <button
             type="button"
             onClick={handleTogglePlay}
@@ -558,6 +705,20 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
                       ? `${seg.cardSubtitle}: ${seg.cardTitle}`
                       : `Cut at ${formatTime(seg.outputStart)}`
                   }
+                />
+              );
+            })}
+            {(edl.directorSettings?.zoomTargets ?? []).map((zt) => {
+              const leftPct =
+                edl.outputDurationSec > 0
+                  ? (zt.outputStart / edl.outputDurationSec) * 100
+                  : 0;
+              return (
+                <div
+                  key={zt.id}
+                  className="absolute top-0 bottom-0 w-1.5 bg-sky-400"
+                  style={{ left: `${leftPct}%` }}
+                  title={`Click-to-Zoom ${zt.zoom}x at ${formatTime(zt.outputStart)}`}
                 />
               );
             })}
@@ -604,12 +765,38 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden sm:inline text-xs text-zinc-400">
-              {videoUrls.length > 1 ? `${videoUrls.length} merged clips • ` : ''}
-              {edl.segments.filter((s) => s.kind === 'chapter').length} parts •
-              Enhanced Audio
-            </span>
+          <div className="flex items-center gap-2">
+            {onAddZoomTarget && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isPlaying) stopPlayback();
+                    setZoomPickMode((m) => !m);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                    zoomPickMode
+                      ? 'bg-sky-500 border-sky-400 text-zinc-950'
+                      : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-700 text-sky-300'
+                  }`}
+                  title="Pause and click anywhere on the screen to smoothly zoom into that exact spot"
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                  {zoomPickMode ? 'Click Screen...' : 'Click-to-Zoom'}
+                </button>
+                <select
+                  aria-label="Click zoom level"
+                  value={pickZoomLevel}
+                  onChange={(e) => setPickZoomLevel(parseFloat(e.target.value))}
+                  className="px-1.5 py-1.5 rounded-lg text-[11px] bg-zinc-950 border border-zinc-800 text-zinc-300 outline-none"
+                >
+                  <option value={1.5}>1.5x</option>
+                  <option value={1.75}>1.75x</option>
+                  <option value={2.0}>2.0x</option>
+                </select>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => setIsMuted((m) => !m)}
@@ -624,6 +811,42 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Placed Click-to-Zoom Targets Strip */}
+        {(edl.directorSettings?.zoomTargets?.length ?? 0) > 0 && (
+          <div className="pt-2 border-t border-zinc-800/80 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-sky-300 font-medium mr-1">
+              Zoom Targets:
+            </span>
+            {edl.directorSettings.zoomTargets.map((zt) => (
+              <div
+                key={zt.id}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentTime(zt.outputStart + 0.8);
+                    renderFrameAt(zt.outputStart + 0.8, true);
+                  }}
+                  className="hover:underline font-mono"
+                >
+                  {formatTime(zt.outputStart)} ({zt.zoom}x)
+                </button>
+                {onRemoveZoomTarget && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveZoomTarget(zt.id)}
+                    className="text-sky-400 hover:text-rose-400"
+                    title="Remove zoom target"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

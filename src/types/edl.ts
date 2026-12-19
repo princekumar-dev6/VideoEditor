@@ -88,6 +88,28 @@ export type SfxType = 'whoosh' | 'pop' | 'ding' | 'riser';
 
 export type MotionGraphicType = 'hook-title' | 'stat-callout' | 'lower-third';
 
+export type BRollPlacementStyle = 'pip-card' | 'fullscreen-fade';
+
+export interface BRollAsset {
+  id: string;
+  kind: 'image' | 'video';
+  name: string;
+  url: string;
+  keywords: string[];
+}
+
+export interface BRollCue {
+  id: string;
+  assetId: string;
+  assetUrl: string;
+  assetKind: 'image' | 'video';
+  label: string;
+  outputStart: number;
+  outputEnd: number;
+  style: BRollPlacementStyle;
+  matchedKeyword?: string;
+}
+
 export interface ChannelBranding {
   channelName: string;
   tagline: string;
@@ -112,6 +134,8 @@ export interface DirectorSettings {
   zoomIntensity: ZoomIntensity;
   zoomFrequency: ZoomFrequency;
   cutPacing: CutPacing;
+  removeFillersEnabled: boolean;
+  removeRetakesEnabled: boolean;
   musicMood: MusicMood;
   musicVolume: number; // 0.05..0.45
   voiceProfile: VoiceProfile;
@@ -125,6 +149,8 @@ export interface DirectorSettings {
   channelBranding: ChannelBranding;
   screenStudio: ScreenStudioSettings;
   zoomTargets: ZoomTargetCue[];
+  brollEnabled: boolean;
+  brollStyle: BRollPlacementStyle;
   variationSeed: number;
 }
 
@@ -253,8 +279,23 @@ export interface AudioEnhancementStats {
   targetLufs: number;
   gainAppliedDb: number;
   silencesRemovedCount: number;
+  fillersRemovedCount?: number;
+  retakesRemovedCount?: number;
   timeSavedSec: number;
   peakAmplitude: number;
+}
+
+export interface ViralShortCandidate {
+  id: string;
+  rank: number;
+  title: string;
+  /** Start/end timestamps in the edited full-video speech timeline (seconds) */
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  viralityScore: number; // 0..100
+  reasons: string[];
+  previewSnippet: string;
 }
 
 export interface EditDecisionList {
@@ -273,6 +314,7 @@ export interface EditDecisionList {
   sfxCues: SfxCue[];
   transitions: TransitionCue[];
   reframeTrack: ReframeKeyframe[];
+  brollCues: BRollCue[];
   transcriptWordCount: number;
   audioStats: AudioEnhancementStats;
   /** Short human-readable summary of what this edit version did */

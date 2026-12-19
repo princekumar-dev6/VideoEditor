@@ -9,7 +9,6 @@ import {
   drawCompositedFrame,
   mapOutputTimeToSource,
 } from './edlUtils';
-import { evaluateZoomAtTime } from './aiDirector';
 import { renderAnimatedCaptions } from './captionRenderer';
 import { renderMotionGraphics } from './motionGraphics';
 import {
@@ -18,12 +17,17 @@ import {
 } from './visualEffects';
 import { evaluateReframeAtSourceTime } from './smartReframe';
 import {
+  drawScreenStudioFrame,
+  evaluateFocalZoomAtTime,
+} from './screenStudioRenderer';
+import {
   renderBrandWatermark,
   renderChannelIntroFrame,
   renderChannelOutroFrame,
   renderChapterCardFrame,
 } from './introAndChapterRenderer';
 import { preloadBrandLogoImage } from './brandKitStore';
+import { preloadBRollImages, renderBRollOverlay } from './brollEngine';
 
 export interface ExportMp4Options {
   videoUrls: string[];
@@ -144,8 +148,27 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
 
   const totalFrames = Math.max(1, Math.ceil(edl.outputDurationSec * fps));
 
-  // Preload Brand Kit logo if uploaded
-  await preloadBrandLogoImage(edl.directorSettings?.channelBranding?.logoDataUrl);
+  // Preload Brand Kit logo & B-Roll images/videos
+  await Promise.all([
+    preloadBrandLogoImage(edl.directorSettings?.channelBranding?.logoDataUrl),
+    preloadBRollImages(edl.brollCues ?? []),
+  ]);
+
+  const brollVideos = new Map<string, HTMLVideoElement>();
+  for (const cue of edl.brollCues ?? []) {
+    if (cue.assetKind === 'video' && !brollVideos.has(cue.assetId)) {
+      const bv = document.createElement('video');
+      bv.src = cue.assetUrl;
+      bv.muted = true;
+      bv.playsInline = true;
+      bv.preload = 'auto';
+      await new Promise<void>((resolve) => {
+        bv.onloadeddata = () => resolve();
+        bv.onerror = () => resolve();
+      });
+      brollVideos.set(cue.assetId, bv);
+    }
+  }
 
   // Load offscreen video elements for all merged clips
   const videos: HTMLVideoElement[] = [];
@@ -279,32 +302,77 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
         const clipMeta = clipMetadatas[clipIdx] ?? metadata;
         await seekVideoElement(vid, mapped.sourceTime);
 
-        const zoom =
-          edl.zoomCues.length > 0
-            ? evaluateZoomAtTime(edl.zoomCues, outputTimeSec)
-            : 1.0;
-
         const useSmartReframe =
           clipIdx === 0 &&
           edl.aspectRatio !== 'original' &&
           (edl.reframeTrack?.length ?? 0) > 0;
-        const focus = useSmartReframe
+        const baseFocus = useSmartReframe
           ? evaluateReframeAtSourceTime(edl.reframeTrack, mapped.sourceTime)
           : { focusX: 0.5, focusY: 0.5 };
 
-        ctx.filter = getCanvasColorFilter(settings?.colorGrade ?? 'natural');
-        drawCompositedFrame(
+        const camera = evaluateFocalZoomAtTime(
+          settings?.zoomTargets,
+          edl.zoomCues,
+          outputTimeSec,
+          baseFocus
+        );
+
+        const colorFilter = getCanvasColorFilter(settings?.colorGrade ?? 'natural');
+
+        if (settings?.screenStudio?.enabled) {
+          drawScreenStudioFrame(
+            ctx,
+            vid,
+            clipMeta.width,
+            clipMeta.height,
+            width,
+            height,
+            settings.screenStudio,
+            camera.zoom,
+            camera.focusX,
+            camera.focusY,
+            colorFilter
+          );
+        } else {
+          ctx.filter = colorFilter;
+          drawCompositedFrame(
+            ctx,
+            vid,
+            clipMeta.width,
+            clipMeta.height,
+            width,
+            height,
+            camera.zoom,
+            camera.focusX,
+            camera.focusY
+          );
+          ctx.filter = 'none';
+        }
+
+        // Seek any active video B-Roll cue before compositing
+        const activeVideoBRoll = (edl.brollCues ?? []).find(
+          (c) =>
+            c.assetKind === 'video' &&
+            outputTimeSec >= c.outputStart &&
+            outputTimeSec <= c.outputEnd
+        );
+        if (activeVideoBRoll) {
+          const bvid = brollVideos.get(activeVideoBRoll.assetId);
+          if (bvid && bvid.duration > 0) {
+            const localT = (outputTimeSec - activeVideoBRoll.outputStart) % bvid.duration;
+            await seekVideoElement(bvid, localT);
+          }
+        }
+
+        renderBRollOverlay(
           ctx,
-          vid,
-          clipMeta.width,
-          clipMeta.height,
+          edl.brollCues,
+          settings?.brollEnabled ?? true,
+          outputTimeSec,
           width,
           height,
-          zoom,
-          focus.focusX,
-          focus.focusY
+          (assetId) => brollVideos.get(assetId) ?? null
         );
-        ctx.filter = 'none';
 
         renderVisualEffectsAndTransitions(
           ctx,
@@ -401,6 +469,10 @@ export async function exportEditedMp4(options: ExportMp4Options): Promise<Blob> 
       // ignore
     }
     videos.forEach((v) => {
+      v.removeAttribute('src');
+      v.load();
+    });
+    brollVideos.forEach((v) => {
       v.removeAttribute('src');
       v.load();
     });

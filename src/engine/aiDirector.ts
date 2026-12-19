@@ -132,6 +132,8 @@ export function createDefaultDirectorSettings(
         : vibe === 'podcast' || vibe === 'cinematic'
           ? 'relaxed'
           : 'balanced',
+    removeFillersEnabled: true,
+    removeRetakesEnabled: true,
     musicMood: getDefaultMusicMood(vibe),
     musicVolume: vibe === 'energetic' ? 0.26 : 0.22,
     voiceProfile: 'studio-podcast',
@@ -147,6 +149,16 @@ export function createDefaultDirectorSettings(
       tagline: '',
       introStyle: 'mosh-prism',
     },
+    screenStudio: {
+      enabled: false,
+      wallpaper: 'aurora-violet',
+      paddingRatio: 0.075,
+      cornerRadius: 22,
+      windowChrome: true,
+    },
+    zoomTargets: [],
+    brollEnabled: true,
+    brollStyle: 'pip-card',
     variationSeed: 0,
   };
 }
@@ -953,6 +965,7 @@ export function applyDirectorToEdl(
     motionGraphics,
     sfxCues,
     transitions,
+    brollCues: baseEdl.brollCues ?? [],
     transcriptWordCount: wordCount,
     summary: `Auto-edited: ${parts.join(', ')}.`,
   };

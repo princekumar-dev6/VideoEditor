@@ -308,6 +308,49 @@ export function interpretUserFeedback(
       next.progressBarEnabled = false;
       changes.push('hid top retention progress bar');
     }
+
+    // 11. Screen Studio Mode & Wallpapers
+    if (/\b(disable|remove|turn off|no)\s+(the\s+)?screen studio\b/.test(text)) {
+      next.screenStudio = { ...current.screenStudio, enabled: false };
+      changes.push('disabled Screen Studio wallpaper frame');
+    } else if (/\b(enable|add|turn on|use)\s+(the\s+)?screen studio\b/.test(text) || text.includes('screen studio')) {
+      next.screenStudio = { ...current.screenStudio, enabled: true };
+      changes.push('enabled Screen Studio Mode');
+    }
+
+    if (/\b(sunset)\s+(wallpaper|background|frame)\b/.test(text)) {
+      next.screenStudio = { ...(next.screenStudio ?? current.screenStudio), enabled: true, wallpaper: 'sunset-mesh' };
+      changes.push('switched Screen Studio wallpaper to Sunset Mesh');
+    } else if (/\b(ocean|blue)\s+(wallpaper|background|frame)\b/.test(text)) {
+      next.screenStudio = { ...(next.screenStudio ?? current.screenStudio), enabled: true, wallpaper: 'ocean-glass' };
+      changes.push('switched Screen Studio wallpaper to Ocean Glass');
+    } else if (/\b(emerald|green)\s+(wallpaper|background|frame)\b/.test(text)) {
+      next.screenStudio = { ...(next.screenStudio ?? current.screenStudio), enabled: true, wallpaper: 'emerald-glow' };
+      changes.push('switched Screen Studio wallpaper to Emerald Dev');
+    } else if (/\b(midnight|dark)\s+(wallpaper|background|frame)\b/.test(text)) {
+      next.screenStudio = { ...(next.screenStudio ?? current.screenStudio), enabled: true, wallpaper: 'midnight-slate' };
+      changes.push('switched Screen Studio wallpaper to Midnight Dark');
+    } else if (/\b(blurred|blur)\s+(wallpaper|background|frame)\b/.test(text)) {
+      next.screenStudio = { ...(next.screenStudio ?? current.screenStudio), enabled: true, wallpaper: 'blurred-video' };
+      changes.push('switched Screen Studio wallpaper to Blurred Video');
+    }
+
+    // 12. Filler Words & Bad Retakes
+    if (/\b(keep|don'?t remove|disable)\s+(the\s+)?(fillers?|filler words?)\b/.test(text)) {
+      next.removeFillersEnabled = false;
+      changes.push('kept filler words intact');
+    } else if (/\b(remove|cut|strip)\s+(the\s+)?(fillers?|filler words?|ums?|uhs?)\b/.test(text)) {
+      next.removeFillersEnabled = true;
+      changes.push('auto-removed filler words');
+    }
+
+    if (/\b(keep|don'?t remove|disable)\s+(the\s+)?(retakes?|bad takes?)\b/.test(text)) {
+      next.removeRetakesEnabled = false;
+      changes.push('kept repeated retakes intact');
+    } else if (/\b(remove|cut)\s+(the\s+)?(retakes?|bad takes?|mistakes?)\b/.test(text)) {
+      next.removeRetakesEnabled = true;
+      changes.push('auto-removed repeated bad retakes');
+    }
   }
 
   // Fallback: one-click Regenerate (or unrecognized creative request) -> fresh alternate take

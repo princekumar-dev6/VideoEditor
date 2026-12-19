@@ -18,6 +18,7 @@ import {
   BookOpen,
   ImagePlus,
   BookmarkCheck,
+  Monitor,
 } from 'lucide-react';
 import type {
   AspectRatioOption,
@@ -26,6 +27,7 @@ import type {
   CustomChapter,
   EditVibe,
   MusicMood,
+  ScreenStudioSettings,
   SpeechLanguageMode,
   TrimmedClipRange,
   VideoMetadata,
@@ -34,6 +36,7 @@ import type {
 import { AUDIO_LIBRARY_TRACKS } from '../engine/audioLibrary';
 import { COLOR_GRADE_PRESETS } from '../engine/visualEffects';
 import { INTRO_ANIMATION_STYLES } from '../engine/introAndChapterRenderer';
+import { WALLPAPER_PRESETS } from '../engine/screenStudioRenderer';
 import {
   BRAND_COLOR_PALETTES,
   resizeLogoFileToDataUrl,
@@ -59,6 +62,7 @@ interface PreEditStudioProps {
   voiceProfile: VoiceProfile;
   colorGrade: ColorGradePreset;
   channelBranding: ChannelBranding;
+  screenStudio: ScreenStudioSettings;
   onChangeRanges: (ranges: TrimmedClipRange[]) => void;
   onChangeCustomChapters: (chapters: CustomChapter[]) => void;
   onAddMoreFiles: (files: File[]) => void;
@@ -71,6 +75,7 @@ interface PreEditStudioProps {
   onChangeVoiceProfile: (p: VoiceProfile) => void;
   onChangeColorGrade: (c: ColorGradePreset) => void;
   onChangeChannelBranding: (b: ChannelBranding) => void;
+  onChangeScreenStudio: (s: ScreenStudioSettings) => void;
   onStartAutoEdit: () => void;
 }
 
@@ -126,6 +131,7 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
   voiceProfile,
   colorGrade,
   channelBranding,
+  screenStudio,
   onChangeRanges,
   onChangeCustomChapters,
   onAddMoreFiles,
@@ -138,6 +144,7 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
   onChangeVoiceProfile,
   onChangeColorGrade,
   onChangeChannelBranding,
+  onChangeScreenStudio,
   onStartAutoEdit,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -625,6 +632,82 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
                 );
               })}
             </div>
+          </div>
+          {/* Screen Studio Mode (Ideal for Screen Recordings) */}
+          <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                <Monitor className="w-3.5 h-3.5 text-sky-400" />
+                Screen Studio Mode
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeScreenStudio({
+                      ...screenStudio,
+                      enabled: !screenStudio.enabled,
+                    })
+                  }
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                    screenStudio.enabled
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {screenStudio.enabled ? 'ON' : 'OFF'}
+                </button>
+                {screenStudio.enabled && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeScreenStudio({
+                        ...screenStudio,
+                        windowChrome: !screenStudio.windowChrome,
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                      screenStudio.windowChrome
+                        ? 'bg-violet-600/20 border-violet-500 text-violet-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    macOS Bar: {screenStudio.windowChrome ? 'ON' : 'OFF'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {screenStudio.enabled && (
+              <div className="flex flex-wrap items-center gap-2">
+                {WALLPAPER_PRESETS.map((wp) => {
+                  const active = screenStudio.wallpaper === wp.id;
+                  return (
+                    <button
+                      key={wp.id}
+                      type="button"
+                      onClick={() =>
+                        onChangeScreenStudio({
+                          ...screenStudio,
+                          wallpaper: wp.id,
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all ${
+                        active
+                          ? 'border-white text-white bg-zinc-800'
+                          : 'border-zinc-800 text-zinc-400 bg-zinc-950 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-white/20 shrink-0"
+                        style={{ background: wp.previewCss }}
+                      />
+                      {wp.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
