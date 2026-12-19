@@ -161,6 +161,38 @@ describe('Resampler & AI Director v1', () => {
     expect(chapters[1].cardTitle).toBe('Live Demo & Walkthrough');
   });
 
+  it('splits a single continuous video segment cleanly at custom chapter timestamps', () => {
+    const settings = {
+      ...createDefaultDirectorSettings('auto', '16:9'),
+      autoChaptersEnabled: true,
+      customChapters: [
+        { id: 'c1', timeSec: 0, title: 'Intro Part' },
+        { id: 'c2', timeSec: 25, title: 'Midpoint Deep Dive' },
+      ],
+    };
+    const singleSeg: SpeechSegment[] = [
+      {
+        id: 's0',
+        kind: 'video',
+        clipIndex: 0,
+        sourceStart: 0,
+        sourceEnd: 60,
+        audioSourceStart: 0,
+        audioSourceEnd: 60,
+        outputStart: 0,
+        outputEnd: 60,
+        energy: 0.2,
+      },
+    ];
+
+    const timeline = buildStructuredTimeline(singleSeg, null, settings);
+    const chapters = timeline.filter((s) => s.kind === 'chapter');
+    expect(chapters.length).toBe(2);
+    expect(chapters[0].cardTitle).toBe('Intro Part');
+    expect(chapters[1].cardTitle).toBe('Midpoint Deep Dive');
+    expect(chapters[1].sourceStart).toBeCloseTo(25, 1);
+  });
+
   it('appends a 3.0s Animated Brand Outro Card block when outroEnabled is true', () => {
     const settings = {
       ...createDefaultDirectorSettings('auto', '16:9'),

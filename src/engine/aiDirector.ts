@@ -589,15 +589,10 @@ export function buildStructuredTimeline(
   settings: DirectorSettings,
   clipOffsetsSec?: number[]
 ): SpeechSegment[] {
-  const videoSegs = rawVideoSegments.filter(
+  let videoSegs = rawVideoSegments.filter(
     (s) => !s.kind || s.kind === 'video'
   );
   if (videoSegs.length === 0) return [];
-
-  const totalVideoDur = videoSegs.reduce(
-    (acc, s) => acc + Math.max(0.05, s.sourceEnd - s.sourceStart),
-    0
-  );
 
   // Determine which video segment indices open a Chapter Part Card
   // Priority 1: User-defined custom chapters on the timeline
@@ -608,8 +603,41 @@ export function buildStructuredTimeline(
     .sort((a, b) => a.timeSec - b.timeSec);
 
   if (customList.length > 0) {
+    // Split any continuous video segment that spans across a custom chapter's exact timestamp
     for (const ch of customList) {
-      // Find the video segment closest to ch.timeSec in the combined kept audio timeline
+      const splitNext: SpeechSegment[] = [];
+      for (const seg of videoSegs) {
+        const segAudioStart =
+          typeof seg.audioSourceStart === 'number'
+            ? seg.audioSourceStart
+            : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceStart;
+        const segAudioEnd =
+          typeof seg.audioSourceEnd === 'number'
+            ? seg.audioSourceEnd
+            : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceEnd;
+
+        if (ch.timeSec > segAudioStart + 0.25 && ch.timeSec < segAudioEnd - 0.25) {
+          const offset = ch.timeSec - segAudioStart;
+          splitNext.push({
+            ...seg,
+            id: `${seg.id}-pre-${ch.id}`,
+            sourceEnd: Math.round((seg.sourceStart + offset) * 1000) / 1000,
+            audioSourceEnd: Math.round(ch.timeSec * 1000) / 1000,
+          });
+          splitNext.push({
+            ...seg,
+            id: `${seg.id}-post-${ch.id}`,
+            sourceStart: Math.round((seg.sourceStart + offset) * 1000) / 1000,
+            audioSourceStart: Math.round(ch.timeSec * 1000) / 1000,
+          });
+        } else {
+          splitNext.push(seg);
+        }
+      }
+      videoSegs = splitNext;
+    }
+
+    for (const ch of customList) {
       let bestIdx = 0;
       let bestDist = Infinity;
       for (let i = 0; i < videoSegs.length; i++) {
@@ -619,7 +647,7 @@ export function buildStructuredTimeline(
             ? seg.audioSourceStart
             : (clipOffsetsSec?.[seg.clipIndex ?? 0] ?? 0) + seg.sourceStart;
         const dist = Math.abs(segAudioStart - ch.timeSec);
-        if (dist < bestDist) {
+        if (dist < bestDist && !chapterBySegIndex.has(i)) {
           bestDist = dist;
           bestIdx = i;
         }
@@ -628,7 +656,14 @@ export function buildStructuredTimeline(
         chapterBySegIndex.set(bestIdx, ch.title.trim());
       }
     }
-  } else if (settings.autoChaptersEnabled && totalVideoDur >= 20) {
+  }
+
+  const totalVideoDur = videoSegs.reduce(
+    (acc, s) => acc + Math.max(0.05, s.sourceEnd - s.sourceStart),
+    0
+  );
+
+  if (customList.length === 0 && settings.autoChaptersEnabled && totalVideoDur >= 20) {
     const uniqueClips = new Set(videoSegs.map((s) => s.clipIndex ?? 0));
     if (uniqueClips.size > 1) {
       let lastClip = -1;
