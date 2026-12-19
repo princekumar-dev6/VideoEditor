@@ -20,6 +20,10 @@ import {
   Tv,
   SlidersHorizontal,
   Monitor,
+  Film,
+  Flame,
+  Image as ImageIcon,
+  MessageSquareText,
 } from 'lucide-react';
 import type {
   AspectRatioOption,
@@ -83,6 +87,13 @@ const CAPTION_PRESETS: Array<{ id: CaptionStyle; label: string }> = [
   { id: 'none', label: 'Off' },
 ];
 
+type EditorStudioTab =
+  | 'style'
+  | 'broll'
+  | 'shorts'
+  | 'thumbnails'
+  | 'feedback';
+
 export function App() {
   const capabilities = useMemo(() => detectBrowserCapabilities(), []);
 
@@ -135,6 +146,8 @@ export function App() {
   const [exportQuality, setExportQuality] = useState<1080 | 720>(1080);
   const [exportDoneNotice, setExportDoneNotice] = useState<boolean>(false);
   const [showTranscript, setShowTranscript] = useState<boolean>(false);
+  const [activeStudioTab, setActiveStudioTab] =
+    useState<EditorStudioTab>('style');
   const [editingWordId, setEditingWordId] = useState<string | null>(null);
   const [editingWordValue, setEditingWordValue] = useState<string>('');
   const exportAbortRef = useRef<AbortController | null>(null);
@@ -617,397 +630,8 @@ export function App() {
               </div>
             </div>
 
-            {/* Live Tweaks & Export Card */}
-            <div className="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-col gap-4">
-              {/* Captions */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 mr-1">
-                    <Captions className="w-3.5 h-3.5" />
-                    Captions:
-                  </span>
-                  {CAPTION_PRESETS.map((preset) => {
-                    const active = activeProject.edl.captionStyle === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => handleCaptionStyleChange(preset.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                          active
-                            ? 'bg-violet-600/20 border-violet-500 text-violet-200'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {activeProject.transcript &&
-                  activeProject.transcript.words.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowTranscript((s) => !s)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition-colors"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      Fix Typos
-                      {showTranscript ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-              </div>
-
-              {/* Audio Library, Color & Toggles */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-zinc-800/80">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 mr-1">
-                    <Music className="w-3.5 h-3.5 text-fuchsia-400" />
-                    Music:
-                  </span>
-                  {AUDIO_LIBRARY_TRACKS.map((track) => {
-                    const active =
-                      activeProject.edl.directorSettings.musicMood === track.id;
-                    return (
-                      <button
-                        key={track.id}
-                        type="button"
-                        title={track.vibeHint}
-                        onClick={() =>
-                          handleDirectorPatch({
-                            musicMood: track.id as MusicMood,
-                          })
-                        }
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                          active
-                            ? 'bg-fuchsia-600/20 border-fuchsia-500 text-fuchsia-200'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {track.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <Palette className="w-3.5 h-3.5 text-amber-400" />
-                    <select
-                      aria-label="Color grading preset"
-                      value={activeProject.edl.directorSettings.colorGrade}
-                      onChange={(e) =>
-                        handleDirectorPatch({
-                          colorGrade: e.target.value as ColorGradePreset,
-                        })
-                      }
-                      className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-950 border border-zinc-800 text-zinc-200 outline-none focus:border-violet-500"
-                    >
-                      {COLOR_GRADE_PRESETS.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          Color: {c.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleDirectorPatch({
-                        motionGraphicsEnabled:
-                          !activeProject.edl.directorSettings
-                            .motionGraphicsEnabled,
-                      })
-                    }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                      activeProject.edl.directorSettings.motionGraphicsEnabled
-                        ? 'bg-sky-500/15 border-sky-500/60 text-sky-200'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
-                    }`}
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    Motion Graphics
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleDirectorPatch({
-                        autoChaptersEnabled:
-                          !activeProject.edl.directorSettings
-                            .autoChaptersEnabled,
-                      })
-                    }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                      activeProject.edl.directorSettings.autoChaptersEnabled
-                        ? 'bg-amber-500/15 border-amber-500/60 text-amber-200'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
-                    }`}
-                  >
-                    <SplitSquareHorizontal className="w-3.5 h-3.5" />
-                    Chapters
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleDirectorPatch({
-                        removeFillersEnabled:
-                          !activeProject.edl.directorSettings
-                            .removeFillersEnabled,
-                      })
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                      activeProject.edl.directorSettings.removeFillersEnabled
-                        ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
-                    }`}
-                    title='Auto-remove spoken filler words ("um", "uh", "basically")'
-                  >
-                    Fillers Cut
-                    {(activeProject.edl.audioStats.fillersRemovedCount ?? 0) > 0
-                      ? ` (${activeProject.edl.audioStats.fillersRemovedCount})`
-                      : ''}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleDirectorPatch({
-                        removeRetakesEnabled:
-                          !activeProject.edl.directorSettings
-                            .removeRetakesEnabled,
-                      })
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                      activeProject.edl.directorSettings.removeRetakesEnabled
-                        ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
-                    }`}
-                    title="Auto-remove repeated aborted sentence retakes"
-                  >
-                    Retakes Cut
-                    {(activeProject.edl.audioStats.retakesRemovedCount ?? 0) > 0
-                      ? ` (${activeProject.edl.audioStats.retakesRemovedCount})`
-                      : ''}
-                  </button>
-                </div>
-              </div>
-
-              {/* Live Screen Studio Wallpaper & Chrome Row */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleDirectorPatch({
-                        screenStudio: {
-                          ...activeProject.edl.directorSettings.screenStudio,
-                          enabled:
-                            !activeProject.edl.directorSettings.screenStudio
-                              ?.enabled,
-                        },
-                      })
-                    }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
-                      activeProject.edl.directorSettings.screenStudio?.enabled
-                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <Monitor className="w-3.5 h-3.5" />
-                    Screen Studio:{' '}
-                    {activeProject.edl.directorSettings.screenStudio?.enabled
-                      ? 'ON'
-                      : 'OFF'}
-                  </button>
-
-                  {activeProject.edl.directorSettings.screenStudio?.enabled && (
-                    <>
-                      {WALLPAPER_PRESETS.map((wp) => {
-                        const active =
-                          activeProject.edl.directorSettings.screenStudio
-                            .wallpaper === wp.id;
-                        return (
-                          <button
-                            key={wp.id}
-                            type="button"
-                            title={wp.label}
-                            onClick={() =>
-                              handleDirectorPatch({
-                                screenStudio: {
-                                  ...activeProject.edl.directorSettings
-                                    .screenStudio,
-                                  wallpaper: wp.id,
-                                },
-                              })
-                            }
-                            className={`w-6 h-6 rounded-full border-2 transition-transform ${
-                              active
-                                ? 'border-white scale-110'
-                                : 'border-zinc-700 hover:scale-105'
-                            }`}
-                            style={{ background: wp.previewCss }}
-                          />
-                        );
-                      })}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleDirectorPatch({
-                            screenStudio: {
-                              ...activeProject.edl.directorSettings.screenStudio,
-                              windowChrome:
-                                !activeProject.edl.directorSettings.screenStudio
-                                  .windowChrome,
-                            },
-                          })
-                        }
-                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border ${
-                          activeProject.edl.directorSettings.screenStudio
-                            .windowChrome
-                            ? 'bg-violet-600/20 border-violet-500 text-violet-200'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-500'
-                        }`}
-                      >
-                        macOS Bar
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* Live Channel Intro Branding Row */}
-              <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-zinc-800/80">
-                <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
-                  <Tv className="w-3.5 h-3.5 text-fuchsia-400" />
-                  Channel Intro:
-                </span>
-                <input
-                  type="text"
-                  value={
-                    activeProject.edl.directorSettings.channelBranding
-                      .channelName
-                  }
-                  onChange={(e) =>
-                    handleDirectorPatch({
-                      channelBranding: {
-                        ...activeProject.edl.directorSettings.channelBranding,
-                        channelName: e.target.value,
-                      },
-                    })
-                  }
-                  placeholder="Channel Name..."
-                  className="px-2.5 py-1 rounded-lg text-xs bg-zinc-950 border border-zinc-800 focus:border-violet-500 text-zinc-100 placeholder:text-zinc-500 outline-none w-36"
-                />
-                <input
-                  type="text"
-                  value={
-                    activeProject.edl.directorSettings.channelBranding.tagline
-                  }
-                  onChange={(e) =>
-                    handleDirectorPatch({
-                      channelBranding: {
-                        ...activeProject.edl.directorSettings.channelBranding,
-                        tagline: e.target.value,
-                      },
-                    })
-                  }
-                  placeholder="Tagline (optional)..."
-                  className="px-2.5 py-1 rounded-lg text-xs bg-zinc-950 border border-zinc-800 focus:border-violet-500 text-zinc-100 placeholder:text-zinc-500 outline-none w-44"
-                />
-                <select
-                  aria-label="Channel intro animation style"
-                  value={
-                    activeProject.edl.directorSettings.channelBranding
-                      .introStyle
-                  }
-                  onChange={(e) =>
-                    handleDirectorPatch({
-                      channelBranding: {
-                        ...activeProject.edl.directorSettings.channelBranding,
-                        introStyle: e.target.value as IntroAnimationStyle,
-                      },
-                    })
-                  }
-                  className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-950 border border-zinc-800 text-zinc-200 outline-none focus:border-violet-500"
-                >
-                  {INTRO_ANIMATION_STYLES.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      Intro: {s.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleDirectorPatch({
-                      channelBranding: {
-                        ...activeProject.edl.directorSettings.channelBranding,
-                        outroEnabled:
-                          !activeProject.edl.directorSettings.channelBranding
-                            .outroEnabled,
-                      },
-                    })
-                  }
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                    activeProject.edl.directorSettings.channelBranding
-                      .outroEnabled
-                      ? 'bg-fuchsia-600/20 border-fuchsia-500 text-fuchsia-200'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-500'
-                  }`}
-                >
-                  Outro Card
-                </button>
-              </div>
-
-              {/* Collapsible Transcript Fixer */}
-              {showTranscript && activeProject.transcript && (
-                <div className="p-3.5 rounded-xl bg-zinc-950/90 border border-zinc-800 max-h-40 overflow-y-auto">
-                  <p className="text-[11px] text-zinc-500 mb-2">
-                    Click any word to fix a caption typo:
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeProject.transcript.words.map((word) =>
-                      editingWordId === word.id ? (
-                        <input
-                          key={word.id}
-                          type="text"
-                          autoFocus
-                          value={editingWordValue}
-                          onChange={(e) => setEditingWordValue(e.target.value)}
-                          onBlur={() => handleCommitWordEdit(word.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleCommitWordEdit(word.id);
-                            if (e.key === 'Escape') setEditingWordId(null);
-                          }}
-                          className="px-2 py-0.5 text-xs rounded bg-violet-950 border border-violet-500 text-white outline-none w-24"
-                        />
-                      ) : (
-                        <button
-                          key={word.id}
-                          type="button"
-                          onClick={() => {
-                            setEditingWordId(word.id);
-                            setEditingWordValue(word.text);
-                          }}
-                          className="px-1.5 py-0.5 text-xs rounded bg-zinc-900 hover:bg-violet-600/30 border border-zinc-800 hover:border-violet-500/50 text-zinc-200 transition-colors"
-                        >
-                          {word.text}
-                        </button>
-                      )
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Summary & Export */}
+            {/* Pinned Summary & Hardware MP4 Export Bar (Always 1 click away) */}
+            <div className="p-4 rounded-2xl bg-zinc-900/80 border border-zinc-800 flex flex-col gap-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <p className="text-sm font-medium text-zinc-100">
                   {activeProject.edl.summary}
@@ -1092,41 +716,549 @@ export function App() {
               )}
             </div>
 
-            {/* Auto B-Roll Overlay Panel */}
-            <BRollPanel
-              captions={activeProject.edl.captions}
-              totalDurationSec={activeProject.edl.outputDurationSec}
-              brollCues={activeProject.edl.brollCues ?? []}
-              brollStyle={
-                activeProject.edl.directorSettings.brollStyle ?? 'pip-card'
-              }
-              onUpdateCues={handleUpdateBRollCues}
-              onChangeStyle={handleChangeBRollStyle}
-            />
+            {/* Clean 5-Tab Studio Navigation Bar */}
+            <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-zinc-900/90 border border-zinc-800">
+              {(
+                [
+                  {
+                    id: 'style' as const,
+                    label: 'Style & Audio',
+                    icon: SlidersHorizontal,
+                    badge: null,
+                  },
+                  {
+                    id: 'broll' as const,
+                    label: 'B-Roll',
+                    icon: Film,
+                    badge:
+                      (activeProject.edl.brollCues?.length ?? 0) > 0
+                        ? String(activeProject.edl.brollCues.length)
+                        : null,
+                  },
+                  {
+                    id: 'shorts' as const,
+                    label: 'Viral Shorts',
+                    icon: Flame,
+                    badge:
+                      viralShortCandidates.length > 0
+                        ? String(viralShortCandidates.length)
+                        : null,
+                  },
+                  {
+                    id: 'thumbnails' as const,
+                    label: 'Thumbnails',
+                    icon: ImageIcon,
+                    badge: null,
+                  },
+                  {
+                    id: 'feedback' as const,
+                    label: 'AI Feedback',
+                    icon: MessageSquareText,
+                    badge: `v${activeProject.edl.version}`,
+                  },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeStudioTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveStudioTab(tab.id)}
+                    className={`flex-1 min-w-[115px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all ${
+                      isActive
+                        ? 'bg-gradient-to-r from-violet-600/90 to-fuchsia-600/90 text-white shadow-md shadow-violet-950/40'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tab.label}</span>
+                    {tab.badge && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : 'bg-zinc-800 text-zinc-300'
+                        }`}
+                      >
+                        {tab.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
-            {/* AI Sharpest-Frame Thumbnail Generator */}
-            <ThumbnailGeneratorPanel
-              videoUrl={activeProject.videoUrl}
-              durationSec={activeProject.clipMetadatas[0]?.durationSec ?? activeProject.metadata.durationSec}
-              fileName={activeProject.metadata.fileName}
-              transcript={activeProject.transcript}
-              branding={activeProject.edl.directorSettings.channelBranding}
-            />
+            {/* Tab 1: Style & Audio */}
+            {activeStudioTab === 'style' && (
+              <div className="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-col gap-4">
+                {/* Captions */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 mr-1">
+                      <Captions className="w-3.5 h-3.5" />
+                      Captions:
+                    </span>
+                    {CAPTION_PRESETS.map((preset) => {
+                      const active = activeProject.edl.captionStyle === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handleCaptionStyleChange(preset.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                            active
+                              ? 'bg-violet-600/20 border-violet-500 text-violet-200'
+                              : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-            {/* OpusClip-Style Viral Shorts Extractor (Top 3-5 9:16 Highlights) */}
-            <ViralShortsPanel
-              candidates={viralShortCandidates}
-              activeShortId={activeShortId}
-              onSelectShort={handleSelectViralShort}
-              onReturnToFullVideo={handleReturnToFullVideo}
-            />
+                  {activeProject.transcript &&
+                    activeProject.transcript.words.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowTranscript((s) => !s)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition-colors"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Fix Typos
+                        {showTranscript ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                </div>
 
-            <FeedbackPanel
-              versions={versions}
-              activeVersionIdx={activeVersionIdx}
-              onSelectVersion={setActiveVersionIdx}
-              onRegenerate={handleRegenerateWithFeedback}
-            />
+                {/* Audio Library + Volume Slider + Color & AI Toggles */}
+                <div className="flex flex-col gap-3 pb-3 border-b border-zinc-800/80">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 mr-1">
+                        <Music className="w-3.5 h-3.5 text-fuchsia-400" />
+                        Music:
+                      </span>
+                      {AUDIO_LIBRARY_TRACKS.map((track) => {
+                        const active =
+                          activeProject.edl.directorSettings.musicMood ===
+                          track.id;
+                        return (
+                          <button
+                            key={track.id}
+                            type="button"
+                            title={track.vibeHint}
+                            onClick={() =>
+                              handleDirectorPatch({
+                                musicMood: track.id as MusicMood,
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                              active
+                                ? 'bg-fuchsia-600/20 border-fuchsia-500 text-fuchsia-200'
+                                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            {track.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {activeProject.edl.directorSettings.musicMood !== 'none' && (
+                      <div className="flex items-center gap-2 text-xs text-zinc-400">
+                        <span>Vol</span>
+                        <input
+                          type="range"
+                          aria-label="Background music volume"
+                          min={0.06}
+                          max={0.42}
+                          step={0.02}
+                          value={activeProject.edl.directorSettings.musicVolume}
+                          onChange={(e) =>
+                            handleDirectorPatch({
+                              musicVolume: parseFloat(e.target.value),
+                            })
+                          }
+                          className="w-24 accent-fuchsia-500 cursor-pointer"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Palette className="w-3.5 h-3.5 text-amber-400" />
+                      <select
+                        aria-label="Color grading preset"
+                        value={activeProject.edl.directorSettings.colorGrade}
+                        onChange={(e) =>
+                          handleDirectorPatch({
+                            colorGrade: e.target.value as ColorGradePreset,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-950 border border-zinc-800 text-zinc-200 outline-none focus:border-violet-500"
+                      >
+                        {COLOR_GRADE_PRESETS.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            Color: {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDirectorPatch({
+                          motionGraphicsEnabled:
+                            !activeProject.edl.directorSettings
+                              .motionGraphicsEnabled,
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                        activeProject.edl.directorSettings.motionGraphicsEnabled
+                          ? 'bg-sky-500/15 border-sky-500/60 text-sky-200'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      Motion Graphics
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDirectorPatch({
+                          autoChaptersEnabled:
+                            !activeProject.edl.directorSettings
+                              .autoChaptersEnabled,
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                        activeProject.edl.directorSettings.autoChaptersEnabled
+                          ? 'bg-amber-500/15 border-amber-500/60 text-amber-200'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                      }`}
+                    >
+                      <SplitSquareHorizontal className="w-3.5 h-3.5" />
+                      Chapters
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDirectorPatch({
+                          removeFillersEnabled:
+                            !activeProject.edl.directorSettings
+                              .removeFillersEnabled,
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                        activeProject.edl.directorSettings.removeFillersEnabled
+                          ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                      }`}
+                      title='Auto-remove spoken filler words ("um", "uh", "basically")'
+                    >
+                      Fillers Cut
+                      {(activeProject.edl.audioStats.fillersRemovedCount ?? 0) >
+                      0
+                        ? ` (${activeProject.edl.audioStats.fillersRemovedCount})`
+                        : ''}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDirectorPatch({
+                          removeRetakesEnabled:
+                            !activeProject.edl.directorSettings
+                              .removeRetakesEnabled,
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                        activeProject.edl.directorSettings.removeRetakesEnabled
+                          ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                      }`}
+                      title="Auto-remove repeated aborted sentence retakes"
+                    >
+                      Retakes Cut
+                      {(activeProject.edl.audioStats.retakesRemovedCount ?? 0) >
+                      0
+                        ? ` (${activeProject.edl.audioStats.retakesRemovedCount})`
+                        : ''}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live Screen Studio Wallpaper & Chrome Row */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDirectorPatch({
+                          screenStudio: {
+                            ...activeProject.edl.directorSettings.screenStudio,
+                            enabled:
+                              !activeProject.edl.directorSettings.screenStudio
+                                ?.enabled,
+                          },
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                        activeProject.edl.directorSettings.screenStudio?.enabled
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      Screen Studio:{' '}
+                      {activeProject.edl.directorSettings.screenStudio?.enabled
+                        ? 'ON'
+                        : 'OFF'}
+                    </button>
+
+                    {activeProject.edl.directorSettings.screenStudio
+                      ?.enabled && (
+                      <>
+                        {WALLPAPER_PRESETS.map((wp) => {
+                          const active =
+                            activeProject.edl.directorSettings.screenStudio
+                              .wallpaper === wp.id;
+                          return (
+                            <button
+                              key={wp.id}
+                              type="button"
+                              title={wp.label}
+                              onClick={() =>
+                                handleDirectorPatch({
+                                  screenStudio: {
+                                    ...activeProject.edl.directorSettings
+                                      .screenStudio,
+                                    wallpaper: wp.id,
+                                  },
+                                })
+                              }
+                              className={`w-6 h-6 rounded-full border-2 transition-transform ${
+                                active
+                                  ? 'border-white scale-110'
+                                  : 'border-zinc-700 hover:scale-105'
+                              }`}
+                              style={{ background: wp.previewCss }}
+                            />
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDirectorPatch({
+                              screenStudio: {
+                                ...activeProject.edl.directorSettings
+                                  .screenStudio,
+                                windowChrome:
+                                  !activeProject.edl.directorSettings
+                                    .screenStudio.windowChrome,
+                              },
+                            })
+                          }
+                          className={`px-2 py-1 rounded-lg text-[11px] font-medium border ${
+                            activeProject.edl.directorSettings.screenStudio
+                              .windowChrome
+                              ? 'bg-violet-600/20 border-violet-500 text-violet-200'
+                              : 'bg-zinc-950 border-zinc-800 text-zinc-500'
+                          }`}
+                        >
+                          macOS Bar
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Channel Intro Branding Row */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+                    <Tv className="w-3.5 h-3.5 text-fuchsia-400" />
+                    Channel Intro:
+                  </span>
+                  <input
+                    type="text"
+                    value={
+                      activeProject.edl.directorSettings.channelBranding
+                        .channelName
+                    }
+                    onChange={(e) =>
+                      handleDirectorPatch({
+                        channelBranding: {
+                          ...activeProject.edl.directorSettings.channelBranding,
+                          channelName: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="Channel Name..."
+                    className="px-2.5 py-1 rounded-lg text-xs bg-zinc-950 border border-zinc-800 focus:border-violet-500 text-zinc-100 placeholder:text-zinc-500 outline-none w-36"
+                  />
+                  <input
+                    type="text"
+                    value={
+                      activeProject.edl.directorSettings.channelBranding.tagline
+                    }
+                    onChange={(e) =>
+                      handleDirectorPatch({
+                        channelBranding: {
+                          ...activeProject.edl.directorSettings.channelBranding,
+                          tagline: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="Tagline (optional)..."
+                    className="px-2.5 py-1 rounded-lg text-xs bg-zinc-950 border border-zinc-800 focus:border-violet-500 text-zinc-100 placeholder:text-zinc-500 outline-none w-44"
+                  />
+                  <select
+                    aria-label="Channel intro animation style"
+                    value={
+                      activeProject.edl.directorSettings.channelBranding
+                        .introStyle
+                    }
+                    onChange={(e) =>
+                      handleDirectorPatch({
+                        channelBranding: {
+                          ...activeProject.edl.directorSettings.channelBranding,
+                          introStyle: e.target.value as IntroAnimationStyle,
+                        },
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-950 border border-zinc-800 text-zinc-200 outline-none focus:border-violet-500"
+                  >
+                    {INTRO_ANIMATION_STYLES.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        Intro: {s.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDirectorPatch({
+                        channelBranding: {
+                          ...activeProject.edl.directorSettings.channelBranding,
+                          outroEnabled:
+                            !activeProject.edl.directorSettings.channelBranding
+                              .outroEnabled,
+                        },
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                      activeProject.edl.directorSettings.channelBranding
+                        .outroEnabled
+                        ? 'bg-fuchsia-600/20 border-fuchsia-500 text-fuchsia-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-500'
+                    }`}
+                  >
+                    Outro Card
+                  </button>
+                </div>
+
+                {/* Collapsible Transcript Fixer */}
+                {showTranscript && activeProject.transcript && (
+                  <div className="p-3.5 rounded-xl bg-zinc-950/90 border border-zinc-800 max-h-40 overflow-y-auto">
+                    <p className="text-[11px] text-zinc-500 mb-2">
+                      Click any word to fix a caption typo:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeProject.transcript.words.map((word) =>
+                        editingWordId === word.id ? (
+                          <input
+                            key={word.id}
+                            type="text"
+                            autoFocus
+                            value={editingWordValue}
+                            onChange={(e) =>
+                              setEditingWordValue(e.target.value)
+                            }
+                            onBlur={() => handleCommitWordEdit(word.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter')
+                                handleCommitWordEdit(word.id);
+                              if (e.key === 'Escape') setEditingWordId(null);
+                            }}
+                            className="px-2 py-0.5 text-xs rounded bg-violet-950 border border-violet-500 text-white outline-none w-24"
+                          />
+                        ) : (
+                          <button
+                            key={word.id}
+                            type="button"
+                            onClick={() => {
+                              setEditingWordId(word.id);
+                              setEditingWordValue(word.text);
+                            }}
+                            className="px-1.5 py-0.5 text-xs rounded bg-zinc-900 hover:bg-violet-600/30 border border-zinc-800 hover:border-violet-500/50 text-zinc-200 transition-colors"
+                          >
+                            {word.text}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tab 2: Auto B-Roll Overlay */}
+            {activeStudioTab === 'broll' && (
+              <BRollPanel
+                captions={activeProject.edl.captions}
+                totalDurationSec={activeProject.edl.outputDurationSec}
+                brollCues={activeProject.edl.brollCues ?? []}
+                brollStyle={
+                  activeProject.edl.directorSettings.brollStyle ?? 'pip-card'
+                }
+                onUpdateCues={handleUpdateBRollCues}
+                onChangeStyle={handleChangeBRollStyle}
+              />
+            )}
+
+            {/* Tab 3: OpusClip-Style Viral Shorts Extractor */}
+            {activeStudioTab === 'shorts' && (
+              <ViralShortsPanel
+                candidates={viralShortCandidates}
+                activeShortId={activeShortId}
+                onSelectShort={handleSelectViralShort}
+                onReturnToFullVideo={handleReturnToFullVideo}
+              />
+            )}
+
+            {/* Tab 4: AI Sharpest-Frame Thumbnail Generator */}
+            {activeStudioTab === 'thumbnails' && (
+              <ThumbnailGeneratorPanel
+                videoUrl={activeProject.videoUrl}
+                durationSec={
+                  activeProject.clipMetadatas[0]?.durationSec ??
+                  activeProject.metadata.durationSec
+                }
+                fileName={activeProject.metadata.fileName}
+                transcript={activeProject.transcript}
+                branding={activeProject.edl.directorSettings.channelBranding}
+              />
+            )}
+
+            {/* Tab 5: Feedback-Driven Regeneration */}
+            {activeStudioTab === 'feedback' && (
+              <FeedbackPanel
+                versions={versions}
+                activeVersionIdx={activeVersionIdx}
+                onSelectVersion={setActiveVersionIdx}
+                onRegenerate={handleRegenerateWithFeedback}
+              />
+            )}
           </div>
         )}
       </main>

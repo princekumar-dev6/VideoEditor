@@ -41,6 +41,7 @@ import {
   BRAND_COLOR_PALETTES,
   resizeLogoFileToDataUrl,
 } from '../engine/brandKitStore';
+import { BrandIntroPreview } from './BrandIntroPreview';
 import { formatTime } from '../engine/edlUtils';
 
 export interface StagedClip {
@@ -850,6 +851,9 @@ export const PreEditStudio: React.FC<PreEditStudioProps> = ({
                 Auto-Saved
               </span>
             </div>
+
+            {/* Live Looping Intro & Outro Animation Preview */}
+            <BrandIntroPreview branding={channelBranding} />
 
             {/* Logo Upload + Brand Color Swatches */}
             <div className="flex flex-wrap items-center justify-between gap-2">
